@@ -1,6 +1,6 @@
 # Synchronic Web Records
 
-This directory contains the Scheme object and interface composition used by the
+This directory contains the Scheme record and interface composition used by the
 Synchronic Web Journal SDK. Durable state is built from sync nodes; the Rust
 journal supplies persistence, evaluation, cryptography, serialization tracing,
 and HTTP transport primitives.
@@ -10,25 +10,44 @@ Read [`LANGUAGE.md`](LANGUAGE.md) before changing active record code.
 ## Active modules
 
 - `lisp/root.scm` — journal Root and privileged query/step hooks.
-- `lisp/standard.scm` — shared object compiler, deep object operations, and
-  structural proof serialization facade.
-- `lisp/tree.scm` — Tree-native byte-vector values and Merkle directory paths.
+- `lisp/standard.scm` — record construction, method dispatch, and structural proof serialization.
 - `lisp/linear-chain.scm` and `lisp/log-chain.scm` — history/proof chains.
-- `lisp/ledger.scm` — Stage, permanent/temporary history, proofs, retention,
-  signatures, and anchored peer evidence.
-- `lisp/federation.scm` — reciprocal bridge operations, routing, networking,
-  signed invocation transport/authentication, and peer operational state.
-- `lisp/authorization.scm` — path-scoped blank read-only `use!`, `put!`/`put!`, `use!`, `run!`/`run!`, and `retrieve` policy.
-- `lisp/interface.scm` — fresh installation and the authenticated external API.
+- `lisp/ledger.scm` — next-step Stage, independent live resource lineages,
+  signed history, anchored proofs and replay, and local retention. The standalone
+  Ledger unit case does not install the legacy Interface or Federation stack.
+- `lisp/map.scm` — namespace and resource maps for the standalone Ledger.
+- `lisp/value-map.scm` — application values keyed by symbol.
+- `lisp/batch-collector.scm` — ordered results of composed Control calls.
+- `lisp/federation.scm` — directional first contact, committed bridge custody,
+  witnessed routes, and signed evaluation and recall.
+- `lisp/routes.scm` and `lisp/authorization.scm` — route-to-principal bindings
+  and operation policy.
+- `lisp/operation.scm` — local Ledger query planning, historical reads, live
+  execution, proof retention, and management. It takes a Ledger and uses no
+  Journal transport.
+- `lisp/control.scm` — fresh Journal installer and runtime handlers. Control is
+  a module, not a record; handlers operate on the Ledger and Federation
+  records stored directly in Root.
 
 `lisp/archive/` is historical reference material and is not installed by the
 active stack.
 
 ## Installation
 
-Use `deploy/compose/general/run.sh`, `deploy/compose/ledger/run.sh`, or the
-bundled `deploy/bin/ledger` executable. These entry points pass all active class
-forms to `interface.scm` in the required order.
+For a fresh Journal, the Control installer accepts configuration followed by
+Root, Standard, Map, Log Chain, Ledger, Federation, Routes, and
+Authorization sources, in that order. The installed regression fixture
+[`tests/interface/test-control-install.scm`](tests/interface/test-control-install.scm)
+shows the exact Scheme invocation. This is not a released Interface upgrade.
+
+### Legacy installation
+
+The old Tree, Interface, and Federation implementations live in `lisp/archive/`.
+The historical callers remain in `tests/legacy-interface-suite.toml` and
+`tests/legacy-transition-suite.toml`; neither is a fresh v0.2 acceptance gate.
+They still require the missing live Tree and do not load archived Tree.
+The legacy Ledger executable and both Compose launchers are unchanged and are
+not supported by this snapshot.
 
 Plurality 0.1.0 retains the Sandia 1.6.2 installer and supports fresh installation and explicit updates from exact
 version `1.5.0` or released `1.6.0`/`1.6.1`. The Compose runners require
@@ -39,22 +58,17 @@ endpoint mismatches require the separate [repair procedure](../docs/migrations/1
 markers or predecessor classes, malformed state, and Scheme or process failures
 leave the predecessor marker unchanged and do not start the server.
 
-## Object and execution boundaries
+## Records and execution boundaries
 
-- `standard.make` returns an uninitialized object node; `standard.init` invokes
-  `*init*` and returns the initialized node.
-- `(sync-eval node)` takes exactly one argument and loads object code in the
-  current environment.
-- Installed Root, Interface, Standard, Ledger, Federation, and Authorization are
-  trusted host composition.
-- Tree, Chain, custom, peer, and historical behavior executes through explicit
-  `sync-let` child boundaries.
-- User payloads are byte vectors stored directly by Tree. `expression?` is an
-  Interface codec, not a durable metadata or Document wrapper.
-
-## Resource objects
-
-Ordinary Tree leaves may contain uninitialized Standard objects. `put!` stores inert content or, with `object? #t`, one `define-class` shell without running `*init*`. `use!` invokes an explicit method/argument list inside the existing shared-code boundary; mutating mode persists a changed successor while `read-only? #t` always discards it. Blank read-only inert use is the staged read operation, and blank object use returns class, object, and code digests. `retrieve` accepts the same active arguments for authenticated historical recalculation without persistence.
+- A record is an immutable sync node containing a loader and state. `standard.make` returns an uninitialized record; `standard.init` invokes `*init*` when present and returns the constructed record.
+- `(sync-eval record)` takes exactly one argument. It loads the record in the current environment and returns its dispatcher, a procedure. Calling the dispatcher with no arguments returns the current record.
+- Installed Root, Control, Standard, Ledger, Federation, Routes, and
+  Authorization are trusted host composition.
+- Ledger invokes resource methods in a child `sync-let` boundary. Control
+  prepares historical reads against a frozen view before invoking live methods.
+- The fresh Ledger stores resource lineages in maps, not Tree. Control uses
+  `manage!` for local resource management and `evaluate!` for live calls and
+  historical recall.
 
 ## Testing
 

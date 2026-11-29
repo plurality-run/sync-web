@@ -1,0 +1,4 @@
+ARG BOOTSTRAP_IMAGE
+FROM ${BOOTSTRAP_IMAGE}
+ENTRYPOINT ["/srv/journal-sdk"]
+CMD ["--port", "80", "--database", "/data/db"]

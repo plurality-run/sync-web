@@ -64,27 +64,15 @@ impl MemoryPersistor {
             if word == [0; SIZE] || !seen.insert(word) || imported.contains(&word) {
                 continue;
             }
-            if let Some((left, right, digest)) = branches.get(&word) {
-                encoded.push(1);
-                encoded.extend(word);
-                encoded.extend(left);
-                encoded.extend(right);
-                encoded.extend(digest);
-                pending.push(*right);
-                pending.push(*left);
+            use crate::graph_codec::{Node, encode};
+            if let Some(&(left, right, digest)) = branches.get(&word) {
+                encode(&mut encoded, word, Node::Branch(left, right, digest));
+                pending.push(right);
+                pending.push(left);
             } else if let Some(content) = leaves.get(&word) {
-                encoded.push(2);
-                encoded.extend(word);
-                encoded.extend(
-                    u32::try_from(content.len())
-                        .expect("leaf exceeds kernel response")
-                        .to_be_bytes(),
-                );
-                encoded.extend(content);
-            } else if let Some(digest) = stumps.get(&word) {
-                encoded.push(3);
-                encoded.extend(word);
-                encoded.extend(digest);
+                encode(&mut encoded, word, Node::Leaf(content));
+            } else if let Some(&digest) = stumps.get(&word) {
+                encode(&mut encoded, word, Node::Stump(digest));
             }
         }
         encoded
@@ -252,6 +240,83 @@ impl MemoryPersistor {
 
         Ok(())
     }
+
+    #[cfg(not(feature = "wasm-kernel"))]
+    fn release_temporary(&self, handle: Word) -> Result<(), PersistorAccessError> {
+        let mut roots = self.roots.write().expect("Failed to lock roots map");
+        match roots.get(&handle) {
+            Some(&(old, permanent)) if !permanent => {
+                roots.remove(&handle);
+                self.reference_decrement(old);
+                Ok(())
+            }
+            _ => Err(PersistorAccessError(format!("Handle {handle:?} not found"))),
+        }
+    }
+
+    #[cfg(not(feature = "wasm-kernel"))]
+    fn apply_record_update(
+        &self,
+        old: Option<Word>,
+        new: Option<Word>,
+        source: Option<&dyn Persistor>,
+    ) -> Result<(), PersistorAccessError> {
+        let mut plan = MergePlan::new();
+        if let Some(new) = new {
+            if let Some(source) = source {
+                self.merge_collect(source, new, &mut plan, &mut HashSet::new())?;
+            }
+            plan.delta_add(new, 1);
+        }
+        if let Some(old) = old {
+            self.release_plan(old, &mut plan)?;
+        }
+
+        {
+            let mut leaves = self.leaves.write().expect("Failed to lock leaves");
+            for (node, content) in plan.leaves.iter() {
+                leaves.insert(*node, content.clone());
+            }
+            for node in plan.deletes.iter() {
+                leaves.remove(node);
+            }
+        }
+
+        {
+            let mut stumps = self.stumps.write().expect("Failed to lock stumps");
+            for (node, digest) in plan.stumps.iter() {
+                stumps.insert(*node, *digest);
+            }
+            for node in plan.deletes.iter() {
+                stumps.remove(node);
+            }
+        }
+
+        {
+            let mut branches = self.branches.write().expect("Failed to lock branches");
+            for (node, branch) in plan.branches.iter() {
+                branches.insert(*node, *branch);
+            }
+            for node in plan.deletes.iter() {
+                branches.remove(node);
+            }
+        }
+
+        {
+            let mut references =
+                self.references.write().expect("Failed to lock references");
+            for (node, delta) in plan.deltas.iter() {
+                let base = references.get(node).copied().unwrap_or(0) as isize;
+                let next = base + delta;
+                if next > 0 {
+                    references.insert(*node, next as usize);
+                } else {
+                    references.remove(node);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Persistor for MemoryPersistor {
@@ -269,38 +334,6 @@ impl Persistor for MemoryPersistor {
         keys
     }
 
-    fn root_new(&self, handle: Word, root: Word) -> Result<Word, PersistorAccessError> {
-        let mut roots = self.roots.write().expect("Failed to lock roots map");
-        match roots.get(&handle) {
-            Some(_) => Err(PersistorAccessError(format!(
-                "Handle {:?} already exists",
-                handle
-            ))),
-            None => {
-                self.reference_increment(root);
-                roots.insert(handle, (root, true));
-                Ok(handle)
-            }
-        }
-    }
-
-    fn root_temp(&self, root: Word) -> Result<Word, PersistorAccessError> {
-        let mut roots = self.roots.write().expect("Failed to lock roots map");
-        let mut handle_: Word = [0 as u8; 32];
-        rand::thread_rng().fill_bytes(&mut handle_);
-        match roots.get(&handle_) {
-            Some(_) => Err(PersistorAccessError(format!(
-                "Handle {:?} already exists",
-                handle_
-            ))),
-            None => {
-                self.reference_increment(root);
-                roots.insert(handle_, (root, false));
-                Ok(handle_)
-            }
-        }
-    }
-
     fn root_get(&self, handle: Word) -> Result<Word, PersistorAccessError> {
         match self
             .roots
@@ -309,110 +342,6 @@ impl Persistor for MemoryPersistor {
             .get(&handle)
         {
             Some((root, _)) => Ok(*root),
-            None => Err(PersistorAccessError(format!(
-                "Handle {:?} not found",
-                handle
-            ))),
-        }
-    }
-
-    fn root_set(
-        &self,
-        handle: Word,
-        old: Word,
-        new: Word,
-        source: &dyn Persistor,
-    ) -> Result<Word, PersistorAccessError> {
-        let status = {
-            let roots = self.roots.write().expect("Failed to lock roots map");
-            match roots.get(&handle) {
-                Some((root, true)) if *root == old => 0,
-                Some((_, false)) => 1,
-                Some((_, true)) => 2,
-                None => 3,
-            }
-        };
-
-        match status {
-            0 => {
-                let mut plan = MergePlan::new();
-                let mut seen = HashSet::new();
-                self.merge_collect(source, new, &mut plan, &mut seen)?;
-                plan.delta_add(new, 1);
-                self.release_plan(old, &mut plan)?;
-
-                {
-                    let mut leaves = self.leaves.write().expect("Failed to lock leaves");
-                    for (node, content) in plan.leaves.iter() {
-                        leaves.insert(*node, content.clone());
-                    }
-                    for node in plan.deletes.iter() {
-                        leaves.remove(node);
-                    }
-                }
-
-                {
-                    let mut stumps = self.stumps.write().expect("Failed to lock stumps");
-                    for (node, digest) in plan.stumps.iter() {
-                        stumps.insert(*node, *digest);
-                    }
-                    for node in plan.deletes.iter() {
-                        stumps.remove(node);
-                    }
-                }
-
-                {
-                    let mut branches = self.branches.write().expect("Failed to lock branches");
-                    for (node, branch) in plan.branches.iter() {
-                        branches.insert(*node, *branch);
-                    }
-                    for node in plan.deletes.iter() {
-                        branches.remove(node);
-                    }
-                }
-
-                {
-                    let mut references =
-                        self.references.write().expect("Failed to lock references");
-                    for (node, delta) in plan.deltas.iter() {
-                        let base = references.get(node).copied().unwrap_or(0) as isize;
-                        let next = base + delta;
-                        if next > 0 {
-                            references.insert(*node, next as usize);
-                        } else {
-                            references.remove(node);
-                        }
-                    }
-                }
-
-                let mut roots = self.roots.write().expect("Failed to lock roots map");
-                roots.insert(handle, (new, true));
-                Ok(handle)
-            }
-            1 => Err(PersistorAccessError(format!(
-                "Handle {:?} is temporary",
-                handle
-            ))),
-            2 => Err(PersistorAccessError(format!(
-                "Handle {:?} changed since compare",
-                handle
-            ))),
-            _ => Err(PersistorAccessError(format!(
-                "Handle {:?} not found",
-                handle
-            ))),
-        }
-    }
-
-    fn root_delete(&self, handle: Word) -> Result<(), PersistorAccessError> {
-        let mut roots = self.roots.write().expect("Failed to lock roots map");
-        match roots.get(&handle) {
-            Some((old, _)) => {
-                let old_ = *old;
-                roots.remove(&handle);
-                self.reference_decrement(old_);
-                Ok(())
-            }
             None => Err(PersistorAccessError(format!(
                 "Handle {:?} not found",
                 handle
@@ -491,6 +420,54 @@ impl Persistor for MemoryPersistor {
             }
             None => Err(PersistorAccessError(format!("Stump {:?} not found", stump))),
         }
+    }
+}
+
+#[cfg(not(feature = "wasm-kernel"))]
+impl HostRoots for MemoryPersistor {
+    fn root_set(
+        &self,
+        handle: Word,
+        new: Option<Word>,
+        expected: RootExpectation,
+        source: Option<&dyn Persistor>,
+    ) -> Result<bool, PersistorAccessError> {
+        let mut roots = self.roots.write().expect("Failed to lock roots map");
+        let old = match roots.get(&handle) {
+            Some(&(root, true)) => Some(root),
+            Some(_) => return Err(PersistorAccessError(format!("Handle {handle:?} is temporary"))),
+            None => None,
+        };
+        if !expected.matches(old) {
+            return Ok(false);
+        }
+        if new != old {
+            self.apply_record_update(old, new, source)?;
+            if let Some(root) = new {
+                roots.insert(handle, (root, true));
+            } else {
+                roots.remove(&handle);
+            }
+        }
+        Ok(true)
+    }
+
+    fn root_unpin(&self, handle: Word) -> Result<(), PersistorAccessError> {
+        self.release_temporary(handle)
+    }
+
+    fn root_pin(&self, handle: Word) -> Result<Option<(Word, RootPin<'_>)>, PersistorAccessError> {
+        let mut roots = self.roots.write().expect("Failed to lock roots map");
+        let Some(&(root, true)) = roots.get(&handle) else {
+            return Ok(None);
+        };
+        let pin: Word = rand::random();
+        if roots.contains_key(&pin) {
+            return Err(PersistorAccessError(format!("Handle {pin:?} already exists")));
+        }
+        self.reference_increment(root);
+        roots.insert(pin, (root, false));
+        Ok(Some((root, RootPin { storage: self, handle: pin })))
     }
 }
 

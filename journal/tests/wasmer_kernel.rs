@@ -1,5 +1,7 @@
 #![cfg(feature = "wasmer-evaluator")]
 
+mod common;
+use common::EVAL_RECORD;
 use journal_sdk::JOURNAL;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -36,12 +38,8 @@ fn wasm_kernel_basic_exact_and_next_health() {
     assert_eq!(JOURNAL.evaluate("(+ 2 3)"), "5");
     for (name, expected) in [
         (
-            "sync-create",
-            "(sync-create id) create a new synchronic record with the given 32-byte ID",
-        ),
-        (
-            "sync-delete",
-            "(sync-delete id) delete the synchronic record with the given 32-byte ID",
+            "sync-record!",
+            "(sync-record! id [value [expected]]) read or replace a retained record",
         ),
         (
             "sync-all",
@@ -69,7 +67,7 @@ fn wasm_kernel_basic_exact_and_next_health() {
     let ids = ["03".repeat(32), "01".repeat(32), "02".repeat(32)];
     for id in &ids {
         assert_eq!(
-            JOURNAL.evaluate(&format!("(sync-create (hex-string->byte-vector \"{id}\"))")),
+            JOURNAL.evaluate(&format!("(sync-record! (hex-string->byte-vector \"{id}\") {EVAL_RECORD} (sync-null))")),
             "#t"
         );
     }
@@ -84,13 +82,13 @@ fn wasm_kernel_basic_exact_and_next_health() {
         )
     );
     let root_delete = JOURNAL.evaluate(&format!(
-        "(sync-delete (hex-string->byte-vector \"{}\"))",
+        "(sync-record! (hex-string->byte-vector \"{}\") (sync-null))",
         "00".repeat(32)
     ));
     assert!(root_delete.contains("cannot delete the root record"));
     for id in &ids {
         assert_eq!(
-            JOURNAL.evaluate(&format!("(sync-delete (hex-string->byte-vector \"{id}\"))")),
+            JOURNAL.evaluate(&format!("(sync-record! (hex-string->byte-vector \"{id}\") (sync-null))")),
             "#t"
         );
     }

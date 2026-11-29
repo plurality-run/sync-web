@@ -389,4 +389,151 @@
          ((path (1 journal-2 1 *state* alice remote-counter))
           (content 12))))))
 
+    (test-report)
+
+    ;; Inspect permanent evidence, not a retrieve that can use temporary data.
+    (define (retained-values committed-path)
+      (raw journal-1
+           `(*call* "pass-1"
+                    (lambda (root)
+                      (let* ((standard (sync-eval ((root 'get) '(root object standard))))
+                             (ledger (sync-eval ((root 'get) '(root object ledger))))
+                             (node ((standard 'deep-get) ((ledger '~field!) 'perm)
+                                    ((ledger '~path-normalize) ',committed-path #f #f))))
+                        (list (map (lambda (method)
+                                     (catch #t (lambda () (((sync-eval node) method)))
+                                            (lambda args 'unavailable)))
+                                   '(value hidden))
+                              (equal? (sync-digest ((ledger '~field!) 'perm))
+                                      (sync-digest ((ledger '~field!) 'temp)))))))))
+    (define committed-remote '(1 journal-2 1 *state* alice remote-counter))
+
+    ;; Omitted/false method pins the object; explicit () selects only metadata.
+    (for-each
+     (lambda (case)
+       (test-submit ((*journal* journal-1 'unpin!) committed-remote) :expect #t)
+       (test-submit
+        (apply (alice journal-1 'pin!)
+               (append (list committed-remote :expression? #t) (car case)))
+        :schedule '(2 1 1 0) :expect #t)
+       (test-report)
+       (test-submit (retained-values committed-remote) :expect (list (cadr case) #t))
+       (test-report))
+     '((() (12 100))
+       ((:method #f) (12 100))
+       ((:method ()) (unavailable unavailable))
+       ((:method value :arguments ()) (12 unavailable))))
+    ;; A second selected method accumulates rather than replacing prior access.
+    (test-submit
+     ((alice journal-1 'pin!) committed-remote :method 'hidden :arguments '() :expression? #t)
+     :schedule '(2 1 1 0) :expect #t)
+    (test-report)
+    (test-submit (retained-values committed-remote) :expect '((12 100) #t))
+    (test-report)
+
+    (for-each
+     (lambda (case)
+       (test-submit ((*journal* journal-1 'unpin!) committed-remote) :expect #t)
+       (test-submit
+        (apply (alice journal-1 'pin-batch!)
+               (append (list (list committed-remote) :expression? #t) (car case)))
+        :schedule '(2 1 1 0) :expect #t)
+       (test-report)
+       (test-submit (retained-values committed-remote) :expect (list (cadr case) #t))
+       (test-report))
+     '((() (12 100))
+       ((:methods (#f)) (12 100))
+       ((:methods (())) (unavailable unavailable))
+       ((:methods (value) :arguments (())) (12 unavailable))))
+    (test-submit
+     ((alice journal-1 'pin-batch!) :paths (list committed-remote)
+      :methods '(hidden) :arguments '(()) :expression? #t)
+     :schedule '(2 1 1 0) :expect #t)
+    (test-report)
+    (test-submit (retained-values committed-remote) :expect '((12 100) #t))
+    (test-report)
+
+    ;; Local scalar/batch object pins retain the same state as a parent pin.
+    (for-each
+     (lambda (selection)
+       (test-submit ((*journal* journal-1 'unpin!) '(0 *state* alice)) :expect #t)
+       (test-submit
+        (if (eq? selection 'batch)
+            ((*journal* journal-1 'pin-batch!) '((0 *state* alice counter)))
+            ((*journal* journal-1 'pin!)
+             (if (eq? selection 'parent) '(0 *state* alice) '(0 *state* alice counter))))
+        :expect #t)
+       (test-submit (retained-values '(0 *state* alice counter)) :expect '((8 100) #t)))
+     '(parent scalar batch))
+
+    ;; A supplied partial head stays partial; metadata and the proof root stay exact.
+    (test-submit
+     (raw journal-1
+          '(*call* "pass-1"
+                   (lambda (root)
+                     (let* ((standard (sync-eval ((root 'get) '(root object standard))))
+                            (ledger (sync-eval ((root 'get) '(root object ledger))))
+                            (partial ((standard 'deserialize)
+                                      ((ledger '~trace) 0 '(*state* alice counter)
+                                       #f 'value '() #t)))
+                            (result ((ledger 'retrieve) '(0 *state* alice counter)
+                                     #f #t partial))
+                            (proof ((standard 'deserialize) (cadr (assoc 'proof result))))
+                            (running (sync-eval ((standard 'deep-get) proof
+                                                '(0 (*state* alice counter))))))
+                       (list (cadr (assoc 'class (cadr (assoc 'content result))))
+                             ((running 'value))
+                             (catch #t (lambda () ((running 'hidden)))
+                                    (lambda args 'unavailable))
+                             (equal? (sync-digest partial) (sync-digest proof)))))))
+     :expect '(counter 8 unavailable #t))
+    (test-report)
+
+    ;; The object itself creates opaque partial state through ordinary use!.
+    (test-submit
+     ((alice journal-1 'put!) '(*state* alice partial-source object)
+      '(define-class (partial)
+         (define-method (*init* self)
+           (set! (self '(1))
+                 (sync-cons (expression->byte-vector 8)
+                            (sync-cut (expression->byte-vector 100))))
+           #t)
+         (define-method (inspect self)
+           (list (byte-vector->expression (self '(1 0)))
+                 (sync-stub? (self '(1 1))))))
+      :object? #t :expression? #t)
+     :expect #t)
+    (test-submit
+     ((alice journal-1 'use!) '(*state* alice partial-source object)
+      :method '*init* :arguments '() :expression? #t)
+     :expect #t)
+    (test-report)
+    (let ((metadata #f))
+      (test-submit
+       ((alice journal-1 'use!) '(*state* alice partial-source object) :expression? #t)
+       :expect (lambda (result)
+                 (set! metadata result)
+                 (and (equal? (cadr (assoc 'class result)) 'partial)
+                      (byte-vector? (cadr (assoc 'object-hash result))))))
+      (test-report)
+      (for-each
+       (lambda (batch? parent? name)
+         (let* ((source (if parent? '(*state* alice partial-source)
+                                   '(*state* alice partial-source object)))
+                (target `(*state* alice ,name))
+                (object-path (if parent? (append target '(object)) target)))
+           (test-submit
+            (if batch?
+                ((alice journal-1 'copy-batch!) :sources (list source) :paths (list target))
+                ((alice journal-1 'copy!) :source source :path target))
+            :expect #t)
+           (test-submit ((alice journal-1 'use!) object-path :expression? #t)
+                        :expect metadata)
+           (test-submit
+            ((alice journal-1 'use!) object-path :method 'inspect :arguments '()
+             :read-only? #t :expression? #t)
+            :expect '(8 #t))
+           (test-report)))
+       '(#f #t #f #t) '(#f #f #t #t)
+       '(scalar-object batch-object scalar-parent batch-parent)))
     (test-report)))

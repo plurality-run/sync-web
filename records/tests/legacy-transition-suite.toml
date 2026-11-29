@@ -1,0 +1,71 @@
+# Historical in-place transitions, not v0.2 acceptance. Unverified here;
+# require the original live Tree dependency. Do not substitute archived Tree.
+
+[[case]]
+name = "Journal Identity Migration Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-journal-identity-migration.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+  "fixtures/journal-identity-v1/ledger.scm",
+  "fixtures/journal-identity-v1/federation.scm",
+  "fixtures/journal-identity-v1/interface.scm",
+  "fixtures/journal-identity-v1/log-chain.scm",
+  "fixtures/journal-identity-v1/tree.scm",
+  "fixtures/journal-identity-v1/standard.scm",
+  "fixtures/journal-identity-v1/authorization.scm",
+]
+
+[[case]]
+name = "Journal Identity Migration Network Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-journal-identity-migration-network.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+  "fixtures/journal-identity-v1/ledger.scm",
+  "fixtures/journal-identity-v1/federation.scm",
+  "fixtures/journal-identity-v1/interface.scm",
+  "fixtures/journal-identity-v1/log-chain.scm",
+  "fixtures/journal-identity-v1/tree.scm",
+  "fixtures/journal-identity-v1/standard.scm",
+  "fixtures/journal-identity-v1/authorization.scm",
+]
+
+[[case]]
+name = "Interface Patch Update"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-interface-patch-update.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+  "fixtures/interface-v1.6.1/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "fixtures/interface-v1.6.1/interface.scm",
+  "../lisp/log-chain.scm",
+  "fixtures/interface-v1.6.1/tree.scm",
+  "fixtures/interface-v1.6.1/standard.scm",
+  "../lisp/authorization.scm",
+]

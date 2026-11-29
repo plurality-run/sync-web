@@ -1,3 +1,5 @@
+mod common;
+use common::EVAL_RECORD;
 use hex;
 use journal_sdk::{Word, JOURNAL};
 use rand::RngCore;
@@ -9,7 +11,7 @@ pub fn setup() -> (String, impl Fn(&str, &str)) {
 
     assert!(
         JOURNAL
-            .evaluate(format!("(sync-create (hex-string->byte-vector \"{}\"))", record,).as_str())
+            .evaluate(format!("(sync-record! (hex-string->byte-vector \"{}\") {EVAL_RECORD} (sync-null))", record,).as_str())
             == "#t",
         "Unable to set up new Journal",
     );

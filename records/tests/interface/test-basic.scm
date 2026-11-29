@@ -429,8 +429,7 @@
     (test-submit ((*journal* journal-1 'use!) '(*transition*) :expression? #f)
                  :expect transition))
 
-  ;; Ledger scalar and batch copy reject a selected directory containing a
-  ;; deeper stub, preserving the exact sparse stage and transition metadata.
+  ;; Ledger scalar and batch copy preserve deeper cuts in a known directory.
   (test-submit ((*journal* journal-1 'put!) '(*state* copy sparse a x) "x") :expect #t)
   (test-submit ((*journal* journal-1 'put!) '(*state* copy sparse a y) "y") :expect #t)
   (test-submit ((*journal* journal-1 'put!) '(*state* copy sparse-target) "stable") :expect #t)
@@ -450,37 +449,22 @@
                       ((source-view 'merge!) (target-view))
                       ((source-view 'merge!) (transition-view))
                       ((ledger '~field!) 'stage (source-view))
-                      (let* ((before (sync-digest ((ledger '~field!) 'stage)))
-                             (transition ((ledger '~get) '(*transition*)))
-                             (scalar-error
-                              (catch #t
-                                (lambda ()
-                                  ((ledger 'copy!) '(*state* copy sparse)
+                      (let ((copied
+                             (and ((ledger 'copy!) '(*state* copy sparse)
                                    '(*state* copy sparse-target))
-                                  #f)
-                                (lambda args #t)))
-                             (scalar-unchanged
-                              (and (equal? before
-                                           (sync-digest ((ledger '~field!) 'stage)))
-                                   (equal? ((ledger '~get) '(*state* copy sparse-target))
-                                           #u(34 115 116 97 98 108 101 34))
-                                   (equal? transition ((ledger '~get) '(*transition*)))))
-                             (batch-error
-                              (catch #t
-                                (lambda ()
-                                  ((ledger 'copy-batch!)
-                                   '((*state* copy sparse))
+                                  (equal? ((ledger '~get) '(*state* copy sparse-target a x))
+                                          #u(34 120 34))
+                                  (equal? ((ledger '~get) '(*state* copy sparse-target a y))
+                                          '(unknown))
+                                  ((ledger 'copy-batch!) '((*state* copy sparse))
                                    '((*state* copy sparse-target)))
-                                  #f)
-                                (lambda args #t)))
-                             (batch-unchanged
-                              (and (equal? before
-                                           (sync-digest ((ledger '~field!) 'stage)))
-                                   (equal? transition ((ledger '~get) '(*transition*))))))
+                                  (equal? ((ledger '~get) '(*state* copy sparse-target a x))
+                                          #u(34 120 34))
+                                  (equal? ((ledger '~get) '(*state* copy sparse-target a y))
+                                          '(unknown)))))
                         ((ledger '~field!) 'stage original)
                         ((root 'set!) '(root object ledger) (ledger))
-                        (and scalar-error scalar-unchanged
-                             batch-error batch-unchanged))))))
+                        copied)))))
     :expect #t)
 
   (test-submit ((*journal* journal-1 'step!)) :expect 1)

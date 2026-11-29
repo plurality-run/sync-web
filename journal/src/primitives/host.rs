@@ -1,3 +1,4 @@
+use super::slice::trace_active;
 #[cfg(feature = "wasm-kernel")]
 use crate::*;
 
@@ -21,6 +22,9 @@ pub(crate) unsafe fn kernel_capability_bytes(
 ) -> Result<Vec<u8>, s7::s7_pointer> {
     unsafe {
         if external {
+            if trace_active(sc) {
+                return Err(sync_error(sc, "External operations are not allowed in sync-slice"));
+            }
             mark_external_called(sc);
         }
         const CAPABILITY_LIMIT: usize = 16 * 1024 * 1024;

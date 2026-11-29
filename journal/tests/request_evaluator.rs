@@ -8,6 +8,7 @@ fn journal_sdk() -> Command {
     Command::new(env!("CARGO_BIN_EXE_journal-sdk"))
 }
 
+#[cfg(feature = "embedded-ledger")]
 fn ledger() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ledger"))
 }
@@ -23,7 +24,8 @@ fn temporary_database(name: &str) -> std::path::PathBuf {
     ))
 }
 
-fn ledger_size(database: &std::path::Path) -> std::process::Output {
+#[cfg(feature = "embedded-ledger")]
+fn ledger_control_probe(database: &std::path::Path) -> std::process::Output {
     ledger()
         .args([
             "--database",
@@ -31,23 +33,25 @@ fn ledger_size(database: &std::path::Path) -> std::process::Output {
             "--secret",
             "request-evaluator-test-root",
             "--evaluate",
-            "((function size) (arguments ()))",
+            r#"((function evaluate!) (arguments ((query (call! :resource absent :method read)))) (authentication ((credentials "request-evaluator-test-interface"))))"#,
         ])
         .env("SYNC_WEB_INTERFACE_SECRET", "request-evaluator-test-interface")
         .output()
-        .expect("ledger size")
+        .expect("Ledger Control request")
 }
 
-fn assert_ledger_size(output: &std::process::Output, phase: &str) {
+#[cfg(feature = "embedded-ledger")]
+fn assert_ledger_control(output: &std::process::Output, phase: &str) {
     assert!(
         output.status.success(),
         "{phase}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse::<i64>()
-        .unwrap_or_else(|_| panic!("{phase}: unexpected Ledger output"));
+    let result = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        result.starts_with("(error 'resource-error ") && result.contains("No resource binding"),
+        "{phase}: expected installed Control to reject a missing resource, got {result}"
+    );
     assert!(
         String::from_utf8_lossy(&output.stderr)
             .contains("wasmer-runtime-attestation evaluator=wasmer-nofuel"),
@@ -91,7 +95,7 @@ fn server_request_evaluator_fails_closed_without_verified_aot() {
 #[test]
 fn evaluator_health_bypasses_installed_record_dispatch_on_reopen() {
     let database = temporary_database("installed-health");
-    let code = "(lambda (*sync-state* query) (if (pair? query) (cons 'installed-ok *sync-state*) (error 'wrong-type-arg \"installed interface requires pair\")))";
+    let code = "(lambda (state) (lambda (query) (if (pair? query) (list state 'installed-ok) (error 'wrong-type-arg \"installed interface requires pair\"))))";
     let bytes = code
         .bytes()
         .map(|byte| byte.to_string())
@@ -133,15 +137,17 @@ fn evaluator_health_bypasses_installed_record_dispatch_on_reopen() {
     fs::remove_dir_all(database).expect("remove test database");
 }
 
+#[cfg(feature = "embedded-ledger")]
 #[test]
 fn ledger_installs_fresh_and_reopens_with_verified_aot() {
     let database = temporary_database("ledger-health");
     for phase in ["fresh", "reopen"] {
-        assert_ledger_size(&ledger_size(&database), phase);
+        assert_ledger_control(&ledger_control_probe(&database), phase);
     }
     fs::remove_dir_all(database).expect("remove Ledger test database");
 }
 
+#[cfg(feature = "embedded-ledger")]
 #[test]
 fn ledger_fails_closed_without_verified_aot() {
     let missing_database = temporary_database("ledger-missing-aot");
@@ -156,8 +162,8 @@ fn ledger_fails_closed_without_verified_aot() {
         String::from_utf8_lossy(&missing.stderr).contains("Journal request evaluator unavailable")
     );
     assert!(!missing_database.exists(), "failed health created Ledger database");
-    assert_ledger_size(
-        &ledger_size(&missing_database),
+    assert_ledger_control(
+        &ledger_control_probe(&missing_database),
         "same-database recovery after missing AOT",
     );
     fs::remove_dir_all(&missing_database).expect("remove recovered Ledger database");
@@ -174,8 +180,8 @@ fn ledger_fails_closed_without_verified_aot() {
         .expect("ledger with invalid AOT");
     assert_eq!(invalid.status.code(), Some(78));
     assert!(!invalid_database.exists(), "invalid health created Ledger database");
-    assert_ledger_size(
-        &ledger_size(&invalid_database),
+    assert_ledger_control(
+        &ledger_control_probe(&invalid_database),
         "same-database recovery after invalid AOT",
     );
     fs::remove_dir_all(invalid_database).expect("remove recovered Ledger database");
@@ -183,23 +189,63 @@ fn ledger_fails_closed_without_verified_aot() {
 
 #[test]
 fn invalid_leaf_limit_cannot_bypass_required_aot_health() {
-    for (name, mut command) in [("journal", journal_sdk()), ("ledger", ledger())] {
-        let database = temporary_database(&format!("{name}-leaf-bypass"));
-        let output = command
-            .args(["--database", database.to_str().unwrap(), "--evaluate", "#t"])
-            .env_remove("SYNC_WEB_WASMER_KERNEL")
-            .env_remove("SYNC_WEB_WASMER_KERNEL_SHA256")
-            .env("SYNC_WEB_MAX_LEAF_BYTES", "not-a-number")
+    assert_invalid_leaf_limit_cannot_bypass_health("journal", journal_sdk());
+}
+
+#[cfg(feature = "embedded-ledger")]
+#[test]
+fn ledger_invalid_leaf_limit_cannot_bypass_required_aot_health() {
+    assert_invalid_leaf_limit_cannot_bypass_health("ledger", ledger());
+}
+
+fn assert_invalid_leaf_limit_cannot_bypass_health(name: &str, mut command: Command) {
+    let database = temporary_database(&format!("{name}-leaf-bypass"));
+    let output = command
+        .args(["--database", database.to_str().unwrap(), "--evaluate", "#t"])
+        .env_remove("SYNC_WEB_WASMER_KERNEL")
+        .env_remove("SYNC_WEB_WASMER_KERNEL_SHA256")
+        .env("SYNC_WEB_MAX_LEAF_BYTES", "not-a-number")
+        .output()
+        .expect("invalid leaf limit with missing AOT");
+    assert_eq!(output.status.code(), Some(78), "{name}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("Journal request evaluator unavailable"),
+        "{name}"
+    );
+    assert!(!database.exists(), "{name}: failed health created database");
+}
+
+#[test]
+fn minimum_leaf_cap_rejects_before_creation_and_supports_reopen() {
+    let database = temporary_database("journal-minimum-leaf-cap");
+    let evaluate = |cap: &str| {
+        journal_sdk()
+            .arg("--database")
+            .arg(&database)
+            .args(["--evaluate", "(+ 1 2)"])
+            .env("SYNC_WEB_MAX_LEAF_BYTES", cap)
             .output()
-            .expect("invalid leaf limit with missing AOT");
-        assert_eq!(output.status.code(), Some(78), "{name}");
+            .expect("journal-sdk with configured leaf cap")
+    };
+    let rejected = evaluate("1023");
+    assert_eq!(
+        String::from_utf8_lossy(&rejected.stdout).trim(),
+        "(error 'configuration-error \"SYNC_WEB_MAX_LEAF_BYTES must be between 1024 and 67108864\")"
+    );
+    assert!(!database.exists(), "invalid cap created the database");
+
+    for phase in ["fresh", "reopen"] {
+        let output = evaluate("1024");
         assert!(
+            output.status.success(),
+            "{phase}: {}",
             String::from_utf8_lossy(&output.stderr)
-                .contains("Journal request evaluator unavailable"),
-            "{name}"
         );
-        assert!(!database.exists(), "{name}: failed health created database");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "3", "{phase}");
+        assert!(database.is_dir(), "{phase}: database missing");
     }
+    fs::remove_dir_all(database).expect("remove test database");
 }
 
 #[test]

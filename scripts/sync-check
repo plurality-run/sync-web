@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shlex
 import subprocess
 import sys
@@ -30,14 +29,14 @@ CHECKS = {
     "journal": Check(
         "journal",
         "journal",
-        "${CARGO:-cargo} test --manifest-path journal/Cargo.toml && "
-        "${CARGO:-cargo} check --manifest-path journal/Cargo.toml --features test-support --lib",
+        '"${CARGO:-cargo}" test --manifest-path journal/Cargo.toml && '
+        '"${CARGO:-cargo}" check --manifest-path journal/Cargo.toml --features test-support --lib',
     ),
     "records": Check(
         "records",
         "records",
-        "CARGO_TARGET_DIR=journal/target ${CARGO:-cargo} test --manifest-path records/tests/Cargo.toml && "
-        "CARGO_TARGET_DIR=journal/target ${CARGO:-cargo} build --manifest-path records/tests/Cargo.toml && "
+        'CARGO_TARGET_DIR=journal/target "${CARGO:-cargo}" test --manifest-path records/tests/Cargo.toml && '
+        'CARGO_TARGET_DIR=journal/target "${CARGO:-cargo}" build --manifest-path records/tests/Cargo.toml && '
         "journal/target/debug/records-test --suite records/tests/suite.toml --jobs 13",
     ),
     "gateway": Check("gateway", "gateway", "cd services/gateway && npm test && npm run typecheck"),
@@ -135,14 +134,11 @@ def profiles_for_files(files: list[str]) -> list[str]:
 def run_check(check: Check, output_dir: Path) -> dict[str, object]:
     log_path = output_dir / f"{check.name}.log"
     started = time.monotonic()
-    env = dict(os.environ)
-    env.setdefault("CARGO", str(Path.home() / ".cargo" / "bin" / "cargo"))
     with log_path.open("w", encoding="utf-8") as log:
         log.write(f"$ {check.command}\n\n")
         result = subprocess.run(
-            ["bash", "-lc", check.command],
+            ["bash", "-c", check.command],
             cwd=ROOT,
-            env=env,
             text=True,
             stdout=log,
             stderr=subprocess.STDOUT,

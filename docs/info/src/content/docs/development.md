@@ -133,8 +133,7 @@ These signatures are sourced from primitive registrations in `journal/src/evalua
 
 | Primitive | Signature | Description |
 | --- | --- | --- |
-| `sync-create` | `(sync-create id)` | Create record for 32-byte ID. |
-| `sync-delete` | `(sync-delete id)` | Delete record for 32-byte ID (except root record). |
+| `sync-record!` | `(sync-record! id [value [expected]])` | Host-local access to the retained node for a 32-byte record ID. A read returns `sync-null` when absent. Supply a node to install it or `sync-null` to delete (except the default root). With no expectation the update is unconditional; `sync-null` expects absence; a node expects the exact retained snapshot. Returns `#f` on mismatch without mutation, otherwise `#t`. No implicit bootstrap loader. |
 | `sync-all` | `(sync-all)` | List all record IDs. |
 
 #### Network, Execution, and Crypto Primitives

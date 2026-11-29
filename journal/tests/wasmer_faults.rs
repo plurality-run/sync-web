@@ -1,5 +1,7 @@
 #![cfg(feature = "wasmer-evaluator")]
 
+mod common;
+use common::EVAL_RECORD;
 use journal_sdk::JOURNAL;
 
 fn contained(expression: &str) {
@@ -30,7 +32,7 @@ fn wasm_kernel_contains_infinite_allocation_and_deep_result_faults() {
     let record = "44".repeat(32);
     assert_eq!(
         JOURNAL.evaluate(&format!(
-            "(sync-create (hex-string->byte-vector \"{record}\"))"
+            "(sync-record! (hex-string->byte-vector \"{record}\") {EVAL_RECORD} (sync-null))"
         )),
         "#t"
     );
@@ -42,7 +44,7 @@ fn wasm_kernel_contains_infinite_allocation_and_deep_result_faults() {
     assert_eq!(JOURNAL.evaluate("(+ 20 22)"), "42");
     assert_eq!(
         JOURNAL.evaluate(&format!(
-            "(sync-delete (hex-string->byte-vector \"{record}\"))"
+            "(sync-record! (hex-string->byte-vector \"{record}\") (sync-null))"
         )),
         "#t"
     );

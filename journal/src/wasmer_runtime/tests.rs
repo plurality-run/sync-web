@@ -204,7 +204,7 @@ fn detached_descendants_share_causal_operation_memory() {
         let root = PERSISTOR
             .branch_set(leaf, crate::NULL, crate::NULL)
             .unwrap();
-        PERSISTOR.root_new(*record, root).unwrap();
+        PERSISTOR.root_set(*record, Some(root), RootExpectation::Exact(None), None).unwrap();
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -246,7 +246,7 @@ fn detached_descendants_share_causal_operation_memory() {
     assert_eq!(crate::JOURNAL.evaluate("(+ 20 22)"), "42");
     server.join().unwrap();
     for record in records {
-        PERSISTOR.root_delete(record).unwrap();
+        PERSISTOR.root_set(record, None, RootExpectation::Present, None).unwrap();
     }
 }
 
@@ -261,7 +261,7 @@ fn first_commit_collision_serializes_one_reevaluation() {
     let root = PERSISTOR
         .branch_set(leaf, crate::NULL, crate::NULL)
         .unwrap();
-    PERSISTOR.root_new(record, root).unwrap();
+    PERSISTOR.root_set(record, Some(root), RootExpectation::Exact(None), None).unwrap();
     TEST_SNAPSHOT_BARRIERS
         .lock()
         .expect("test snapshot barriers")
@@ -298,7 +298,183 @@ fn first_commit_collision_serializes_one_reevaluation() {
         Some(3),
         "two initial evaluations plus exactly one serialized retry"
     );
-    PERSISTOR.root_delete(record).unwrap();
+    PERSISTOR.root_set(record, None, RootExpectation::Present, None).unwrap();
+}
+
+#[test]
+fn persist_delete_rejects_temporary_handle() {
+    let record: Word = rand::random();
+    let node = PERSISTOR.leaf_set(record.to_vec()).unwrap();
+    PERSISTOR.root_set(record, Some(node), RootExpectation::Exact(None), None).unwrap();
+    let (_, guard) = PERSISTOR.root_pin(record).unwrap().unwrap();
+    let pin = guard.handle();
+
+    assert_eq!(capabilities::persist(4, &pin), Err("root-delete".into()));
+    assert_eq!(PERSISTOR.root_get(pin).unwrap(), node);
+    assert_eq!(PERSISTOR.root_get(record).unwrap(), node);
+    assert_eq!(capabilities::persist(4, &record), Ok(Vec::new()));
+    assert_eq!(capabilities::persist(4, &record), Err("root-delete".into()));
+    assert_eq!(PERSISTOR.leaf_get(node).unwrap(), record.to_vec());
+}
+
+#[test]
+fn record_pin_survives_guest_return_and_releases_after_commit_or_abort() {
+    for commit in [true, false] {
+        let a: Word = rand::random();
+        let b: Word = rand::random();
+        let loader = PERSISTOR.leaf_set(GENESIS_STR.as_bytes().to_vec()).unwrap();
+        let initial = PERSISTOR.branch_set(loader, NULL, NULL).unwrap();
+        PERSISTOR.root_set(a, Some(initial), RootExpectation::Exact(None), None).unwrap();
+        let leaf = PERSISTOR.leaf_set(a.to_vec()).unwrap();
+        let child = PERSISTOR.branch_set(leaf, NULL, [11; SIZE]).unwrap();
+        let sibling = PERSISTOR.leaf_set(b.to_vec()).unwrap();
+        let snapshot = PERSISTOR.branch_set(child, sibling, [12; SIZE]).unwrap();
+        PERSISTOR.root_set(b, Some(snapshot), RootExpectation::Exact(None), None).unwrap();
+
+        let (arrived, arrival) = std::sync::mpsc::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        TEST_COMMIT_PAUSES.lock().unwrap().insert(a, (arrived, resumed));
+        let body = if commit {
+            "(set! *sync-state* (sync-cons (sync-car *sync-state*) child)) #t"
+        } else {
+            "(error 'record-pin-test \"abort after observation\")"
+        };
+        let query = format!(
+            "(let ((child (sync-car (sync-record! (hex-string->byte-vector \"{}\"))))) {body})",
+            hex::encode(b)
+        );
+        let worker = std::thread::spawn(move || crate::JOURNAL.evaluate_record_with_context(a, &query, None));
+        let pins = arrival.recv_timeout(Duration::from_secs(10)).expect("guest returned");
+        assert_eq!(pins.len(), 1);
+        assert_eq!(PERSISTOR.root_get(pins[0]).unwrap(), snapshot);
+        let replacement = PERSISTOR.leaf_set(b"replacement record".to_vec()).unwrap();
+        assert!(PERSISTOR.root_set(b, Some(replacement), RootExpectation::Exact(Some(snapshot)), None).unwrap());
+        assert_eq!(PERSISTOR.leaf_get(sibling).unwrap(), b);
+        assert_eq!(PERSISTOR.branch_get(child).unwrap().0, leaf);
+        resume.send(()).unwrap();
+        let output = worker.join().unwrap();
+        assert!(PERSISTOR.root_get(pins[0]).is_err());
+        assert!(PERSISTOR.leaf_get(sibling).is_err());
+        assert_eq!(PERSISTOR.root_get(b).unwrap(), replacement);
+        assert_eq!(PERSISTOR.leaf_get(replacement).unwrap(), b"replacement record");
+        PERSISTOR.root_set(b, None, RootExpectation::Present, None).unwrap();
+        if commit {
+            assert_eq!(output, "#t");
+            assert_eq!(PERSISTOR.branch_get(PERSISTOR.root_get(a).unwrap()).unwrap().1, child);
+            assert_eq!(PERSISTOR.leaf_get(leaf).unwrap(), a);
+        } else {
+            assert!(output.contains("abort after observation"), "{output}");
+            assert_eq!(PERSISTOR.root_get(a).unwrap(), initial);
+            assert!(PERSISTOR.branch_get(child).is_err());
+        }
+        PERSISTOR.root_set(a, None, RootExpectation::Present, None).unwrap();
+        assert!(PERSISTOR.leaf_get(leaf).is_err());
+    }
+}
+
+#[test]
+fn record_binding_result_and_access_matrix() {
+    let a: Word = rand::random();
+    let b: Word = rand::random();
+    let loader = PERSISTOR.leaf_set(GENESIS_STR.as_bytes().to_vec()).unwrap();
+    let initial = PERSISTOR.branch_set(loader, NULL, NULL).unwrap();
+    PERSISTOR.root_set(a, Some(initial), RootExpectation::Exact(None), None).unwrap();
+    let id = format!("(hex-string->byte-vector \"{}\")", hex::encode(b));
+    let evaluate = |query: &str| crate::JOURNAL.evaluate_record_with_context(a, query, None);
+    let step = |operation: &str, expected: &str| {
+        assert_eq!(evaluate(&format!("(sync-record! {id} {operation})")), expected);
+    };
+    let absent = || assert_eq!(evaluate(&format!("(sync-null? (sync-record! {id}))")), "#t");
+    absent();
+    assert_eq!(
+        evaluate(&format!(
+            "(let ((id {id})) (catch #t (lambda () (sync-let ((id id)) (sync-record! id (sync-cons #u(9) (sync-null)))) #f) (lambda args #t)))"
+        )),
+        "#t"
+    );
+    absent();
+    step("(sync-cons #u(1) (sync-null)) (sync-null)", "#t");
+    step("(sync-cons #u(2) (sync-null)) (sync-null)", "#f");
+    assert_eq!(evaluate(&format!("(sync-car (sync-record! {id}))")), "#u(1)");
+    step("(sync-cons #u(2) (sync-null))", "#t");
+    step("(sync-null) (sync-cons #u(1) (sync-null))", "#f");
+    assert_eq!(evaluate(&format!("(sync-car (sync-record! {id}))")), "#u(2)");
+    step(&format!("(sync-null) (sync-record! {id})"), "#t");
+    absent();
+    assert_eq!(PERSISTOR.root_get(a).unwrap(), initial);
+    PERSISTOR.root_set(a, None, RootExpectation::Present, None).unwrap();
+}
+
+fn capability_test_state() -> State {
+    let budget = request_budget(Arc::new(Mutex::new(0)));
+    State {
+        memory: None,
+        budget,
+        record: crate::NULL,
+        scenario: None,
+        isolated_persistor: None,
+        record_pins: Vec::new(),
+        capability_cache: HashMap::new(),
+        capability_pending: HashMap::new(),
+        persist_response: None,
+        capability_response: None,
+        persist_ops: [0; 16],
+        capability_ops: [0; 16],
+        capability_request_bytes: [0; 16],
+        capability_request_max: [0; 16],
+        response_capacity: 0,
+        persist_ns: 0,
+        capability_ns: 0,
+    }
+}
+
+#[test]
+fn record_observation_capability_owns_temporary_pin() {
+    let record: Word = rand::random();
+    let node = PERSISTOR.leaf_set(record.to_vec()).unwrap();
+    PERSISTOR.root_set(record, Some(node), RootExpectation::Exact(None), None).unwrap();
+    let mut state = capability_test_state();
+    state.isolated_persistor = Some(MemoryPersistor::isolated(DEFAULT_MAX_LEAF_BYTES));
+    assert!(capability(8, &record, &mut state).is_err());
+    assert!(state.record_pins.is_empty());
+    state.isolated_persistor = None;
+    assert!(capability(8, &record[..SIZE - 1], &mut state).is_err());
+    let response = |word: Word| {
+        format!("#u({})", word.map(|byte| byte.to_string()).join(" ")).into_bytes()
+    };
+    assert_eq!(capability(8, &record, &mut state).unwrap(), response(node));
+    assert_eq!(state.record_pins.len(), 1);
+    PERSISTOR.root_set(record, None, RootExpectation::Present, None).unwrap();
+    assert_eq!(capability(8, &record, &mut state).unwrap(), response(NULL));
+    assert_eq!(state.record_pins.len(), 1);
+    assert_eq!(PERSISTOR.leaf_get(node).unwrap(), record);
+    drop(state);
+    assert!(PERSISTOR.leaf_get(node).is_err());
+}
+
+#[test]
+fn record_update_capability_checks_expectation() {
+    let record: Word = rand::random();
+    let node = MemoryPersistor::new().leaf_set(record.to_vec()).unwrap();
+    let mut install = vec![1];
+    install.extend(record);
+    install.extend(node);
+    install.push(2);
+    install.extend(node);
+    install.extend((SIZE as u32).to_be_bytes());
+    install.extend(record);
+    let mut state = capability_test_state();
+    assert_eq!(capability(9, &install, &mut state).unwrap(), b"#t");
+    assert_eq!(capability(9, &install, &mut state).unwrap(), b"#f");
+    assert_eq!(PERSISTOR.root_get(record).unwrap(), node);
+    assert_eq!(PERSISTOR.leaf_get(node).unwrap(), record);
+    let mut delete = vec![2];
+    delete.extend(record);
+    delete.extend(NULL);
+    delete.extend(node);
+    assert_eq!(capability(9, &delete, &mut state).unwrap(), b"#t");
+    assert!(PERSISTOR.root_get(record).is_err());
+    assert!(PERSISTOR.leaf_get(node).is_err());
 }
 
 #[test]
@@ -316,29 +492,11 @@ fn sync_all_many_roots_fails_before_unbounded_materialization() {
         .map(|index| {
             let mut record = [0_u8; SIZE];
             record.copy_from_slice(&Sha256::digest(index.to_be_bytes()));
-            PERSISTOR.root_new(record, root).unwrap();
+            PERSISTOR.root_set(record, Some(root), RootExpectation::Exact(None), None).unwrap();
             record
         })
         .collect::<Vec<_>>();
-    let budget = request_budget(Arc::new(Mutex::new(0)));
-    let mut state = State {
-        memory: None,
-        budget,
-        record: crate::NULL,
-        scenario: None,
-        isolated_persistor: None,
-        capability_cache: HashMap::new(),
-        capability_pending: HashMap::new(),
-        persist_response: None,
-        capability_response: None,
-        persist_ops: [0; 16],
-        capability_ops: [0; 16],
-        capability_request_bytes: [0; 16],
-        capability_request_max: [0; 16],
-        response_capacity: 0,
-        persist_ns: 0,
-        capability_ns: 0,
-    };
+    let mut state = capability_test_state();
     assert_eq!(persist(1, &[]).unwrap_err(), "bounded root-list");
     assert_eq!(
         capability(3, &[], &mut state).unwrap_err(),
@@ -356,7 +514,7 @@ fn sync_all_many_roots_fails_before_unbounded_materialization() {
         CAPABILITY_BODY_LIMIT + 2
     );
     for record in records {
-        PERSISTOR.root_delete(record).unwrap();
+        PERSISTOR.root_set(record, None, RootExpectation::Present, None).unwrap();
     }
 }
 

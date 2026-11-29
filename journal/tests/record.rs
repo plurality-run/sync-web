@@ -1,7 +1,8 @@
+mod common;
+use common::EVAL_RECORD;
 use hex;
 use journal_sdk::{Word, JOURNAL, SIZE};
 use rand::RngCore;
-use std::fs;
 
 pub fn setup() -> impl Fn(&str, &str) {
     let mut seed: Word = [0 as u8; SIZE];
@@ -10,7 +11,7 @@ pub fn setup() -> impl Fn(&str, &str) {
 
     assert!(
         JOURNAL
-            .evaluate(format!("(sync-create (hex-string->byte-vector \"{}\"))", record,).as_str())
+            .evaluate(format!("(sync-record! (hex-string->byte-vector \"{}\") {EVAL_RECORD} (sync-null))", record,).as_str())
             == "#t",
         "Unable to set up new Journal",
     );
@@ -102,82 +103,29 @@ fn test_sync_load() {
 }
 
 #[test]
-fn test_scratch() {
-    let assert = setup();
-    let code = fs::read_to_string("lisp/scratch.scm").unwrap();
-    assert(&code, "\"Installed scratch interface\"");
-    assert("(read)", "\"\"");
-    assert("(write \"hello, world!\")", "success");
-    assert("(read)", "\"hello, world!\"");
-    assert("(write \"goodbye\")", "success");
-    assert("(read)", "\"goodbye\"");
-}
-
-#[test]
-fn test_blockchain() {
-    let assert = setup();
-    let code = format!(
-        "({} \"test-password\")",
-        fs::read_to_string("lisp/blockchain.scm").unwrap(),
+fn stateful_record_persists_across_requests() {
+    let record = "737461746566756c2d6669787475726500000000000000000000000000000000";
+    let install = format!(
+        "(sync-record! (hex-string->byte-vector \"{record}\")
+           (sync-cons
+            (expression->byte-vector
+             '(lambda (state)
+                (lambda (query)
+                  (if (eq? query 'read)
+                      (list state (byte-vector->expression (sync-cdr state)))
+                      (list (sync-cons (sync-car state) (expression->byte-vector query)) 'stored)))))
+            (expression->byte-vector 0))
+           (sync-null))"
     );
-    assert(&code, "\"Installed blockchain interface\"");
-    assert("(size)", "1");
-    assert("(write)", "success");
-    assert("(write (a 1) (b 2))", "success");
-    assert("(size)", "3");
-    assert("(read 2 a)", "1");
-    assert(
-        "(uninstall \"test-password\")",
-        "\"Uninstalled blockchain interface\"",
-    );
-    assert("(+ 2 2)", "4");
-}
-
-#[test]
-fn test_evaluator() {
-    let assert = setup();
-    let code = fs::read_to_string("lisp/evaluator.scm").unwrap();
-    assert(&code, "\"Installed metacircular interface\"");
-    assert("4", "4");
-    assert("(+ 2 2)", "4");
-    assert("(define a 8)", "8");
-    assert("a", "8");
-    assert("(if #f 0 1)", "1");
-    assert("'(1 2 3 4)", "(1 2 3 4)");
-    assert("(eval '(+ 2 2))", "4");
-    assert("(apply + '(1 2 3 4))", "10");
-    assert("(undefine a)", "()");
-    assert("(byte-vector->hex-string #u(0 255))", "\"00ff\"");
-    assert("(hex-string->byte-vector \"00ff\")", "#u(0 255)");
-    assert(
-        "(expression->byte-vector '(+ 2 2))",
-        "#u(40 43 32 50 32 50 41)",
-    );
-    assert(
-        "(byte-vector->expression #u(40 43 32 50 32 50 41))",
-        "(+ 2 2)",
-    );
-}
-
-#[test]
-fn test_utilities() {
-    let assert = setup();
-    let code = fs::read_to_string("lisp/evaluator.scm").unwrap();
-    assert(&code, "\"Installed metacircular interface\"");
-    let code = fs::read_to_string("lisp/utils.scm").unwrap();
-    assert(&code, "\"Installed metacircular utilities\"");
-    assert("(filter positive? '(1 -1 0))", "(1)");
-    assert("(reduce (lambda (x y) (+ x y)) 0 '(1 2 3 4))", "10");
-}
-
-#[test]
-fn test_rdf() {
-    let assert = setup();
-    let code = fs::read_to_string("lisp/rdf.scm").unwrap();
-    assert(&code, "\"Installed RDF interface\"");
-    assert("(insert a b c)", "(a b c)");
-    assert("(insert a b d)", "(a b d)");
-    assert("(select a b ())", "((a b c) (a b d))");
-    assert("(remove a b c)", "(a b c)");
-    assert("(select a b ())", "((a b d))");
+    assert_eq!(JOURNAL.evaluate(&install), "#t");
+    let request = |query| {
+        JOURNAL.evaluate(&format!(
+            "(sync-call '{query} #t (hex-string->byte-vector \"{record}\"))"
+        ))
+    };
+    assert_eq!(request("read"), "0");
+    assert_eq!(request("7"), "stored");
+    assert_eq!(request("read"), "7");
+    assert_eq!(request("9"), "stored");
+    assert_eq!(request("read"), "9");
 }

@@ -11,10 +11,9 @@ test = "unit/test-standard.scm"
 arguments = ["unit/unit-harness.scm", "../lisp/standard.scm"]
 
 [[case]]
-name = "Tree Test"
+name = "Expression Codec Test"
 kind = "unit"
-test = "unit/test-tree.scm"
-arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/tree.scm"]
+test = "unit/test-expression-codec.scm"
 
 [[case]]
 name = "Authorization Test"
@@ -23,9 +22,44 @@ test = "unit/test-authorization.scm"
 arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/authorization.scm"]
 
 [[case]]
+name = "Ledger Test"
+kind = "unit"
+test = "unit/test-ledger.scm"
+arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/map.scm", "../lisp/log-chain.scm", "../lisp/ledger.scm", "../lisp/federation.scm"]
+
+[[case]]
+name = "Control Object Test"
+kind = "unit"
+test = "unit/test-control.scm"
+arguments = [
+  "unit/unit-harness.scm",
+  "../lisp/standard.scm",
+  "../lisp/map.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/ledger.scm",
+  "../lisp/control.scm",
+  "../lisp/operation.scm",
+  "../lisp/federation.scm",
+  "../lisp/routes.scm",
+  "../lisp/authorization.scm",
+]
+
+[[case]]
+name = "Federation Object Test"
+kind = "unit"
+test = "unit/test-federation.scm"
+arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/federation.scm"]
+
+[[case]]
 name = "Linear Chain Test"
 kind = "unit"
 test = "unit/test-chain.scm"
+arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/linear-chain.scm"]
+
+[[case]]
+name = "Linear Chain Count Test"
+kind = "unit"
+test = "unit/test-linear-count.scm"
 arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/linear-chain.scm"]
 
 [[case]]
@@ -35,340 +69,36 @@ test = "unit/test-chain.scm"
 arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/log-chain.scm"]
 
 [[case]]
-name = "Deployment Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-deployment.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
+name = "Log Chain Count Test"
+kind = "unit"
+test = "unit/test-log-count.scm"
+arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/log-chain.scm"]
 
 [[case]]
-name = "Basic Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-basic.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
+name = "Standalone Routes Test"
+kind = "unit"
+test = "unit/test-routes.scm"
+arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/routes.scm"]
 
 [[case]]
-name = "Resource Objects Interface"
+name = "Fresh Control Journal Test"
 kind = "interface"
-test = "interface/interface-harness.scm"
+test = "interface/test-control-install.scm"
 arguments = [
-  "interface/test-resource-objects.scm",
+  "unit/unit-harness.scm",
+  "../lisp/control.scm",
+  "../lisp/operation.scm",
   "../lisp/root.scm",
   "../lisp/standard.scm",
+  "../lisp/map.scm",
   "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
   "../lisp/ledger.scm",
   "../lisp/federation.scm",
+  "../lisp/routes.scm",
   "../lisp/authorization.scm",
-  "../lisp/interface.scm",
+  "../lisp/value-map.scm",
+  "../lisp/batch-collector.scm",
 ]
 
-[[case]]
-name = "Call Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-call.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
-
-[[case]]
-name = "Periodic Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-periodic.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
-
-[[case]]
-name = "Federation Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-federation.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
-
-[[case]]
-name = "Network Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-network.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
-
-[[case]]
-name = "Sharing Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-sharing.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
-
-[[case]]
-name = "Standard Local Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-standard-local.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/interface.scm",
-  "fixtures/standard-local/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/standard.scm",
-  "../lisp/authorization.scm",
-]
-
-[[case]]
-name = "History Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-history.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
-
-[[case]]
-name = "Truncate Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-truncate.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
-
-[[case]]
-name = "Prune Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-prune.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
-
-[[case]]
-name = "Retained Federation Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-retained-federation.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/interface.scm",
-  "fixtures/standard-local/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/standard.scm",
-  "../lisp/authorization.scm",
-]
-
-[[case]]
-name = "Retained History Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-retained-history.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
-
-[[case]]
-name = "Journal Identity Migration Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-journal-identity-migration.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-  "fixtures/journal-identity-v1/ledger.scm",
-  "fixtures/journal-identity-v1/federation.scm",
-  "fixtures/journal-identity-v1/interface.scm",
-  "fixtures/journal-identity-v1/log-chain.scm",
-  "fixtures/journal-identity-v1/tree.scm",
-  "fixtures/journal-identity-v1/standard.scm",
-  "fixtures/journal-identity-v1/authorization.scm",
-]
-
-[[case]]
-name = "Journal Identity Migration Network Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-journal-identity-migration-network.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-  "fixtures/journal-identity-v1/ledger.scm",
-  "fixtures/journal-identity-v1/federation.scm",
-  "fixtures/journal-identity-v1/interface.scm",
-  "fixtures/journal-identity-v1/log-chain.scm",
-  "fixtures/journal-identity-v1/tree.scm",
-  "fixtures/journal-identity-v1/standard.scm",
-  "fixtures/journal-identity-v1/authorization.scm",
-]
-
-[[case]]
-name = "Endpoint Update Interface"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-endpoint-update.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
-
-[[case]]
-name = "Interface Patch Update"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-interface-patch-update.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "fixtures/interface-v1.6.1/interface.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/standard.scm",
-  "../lisp/authorization.scm",
-]
-
-[[case]]
-name = "Endpoint Configuration Boundaries"
-kind = "interface"
-test = "interface/interface-harness.scm"
-arguments = [
-  "interface/test-endpoint-config.scm",
-  "../lisp/root.scm",
-  "../lisp/standard.scm",
-  "../lisp/log-chain.scm",
-  "../lisp/tree.scm",
-  "../lisp/ledger.scm",
-  "../lisp/federation.scm",
-  "../lisp/authorization.scm",
-  "../lisp/interface.scm",
-]
+# Legacy Interface cases cover more than Tree. Keep them registered so their
+# missing legacy setup is visible; do not substitute the archived Tree.

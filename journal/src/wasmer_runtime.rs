@@ -1,8 +1,8 @@
 use crate::persistor::{
-    BoundedPersistor, DEFAULT_MAX_LEAF_BYTES, MemoryPersistor, PERSISTOR, Persistor,
+    BoundedPersistor, DEFAULT_MAX_LEAF_BYTES, MemoryPersistor, PERSISTOR, Persistor, RootExpectation,
     leaf_get_bounded, root_list_bounded,
 };
-use crate::{GENESIS_STR, Journal, NULL, SIZE, ScenarioContext, Word};
+use crate::{GENESIS_STR, Journal, NULL, SIZE, RootPin, ScenarioContext, Word};
 use once_cell::sync::Lazy;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
@@ -55,6 +55,11 @@ static TEST_MEMORY_GROW_ROLLBACK_BYTES: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 static TEST_SNAPSHOT_BARRIERS: Lazy<Mutex<HashMap<Word, Arc<std::sync::Barrier>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+#[cfg(test)]
+type CommitPause = (std::sync::mpsc::Sender<Vec<Word>>, std::sync::mpsc::Receiver<()>);
+#[cfg(test)]
+static TEST_COMMIT_PAUSES: Lazy<Mutex<HashMap<Word, CommitPause>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 static INTERRUPTS: Lazy<Mutex<Vec<(Instant, Interrupter, Arc<AtomicBool>)>>> =
     Lazy::new(|| Mutex::new(Vec::new()));
 static GLOBAL_DETACHED_WORK: Lazy<Mutex<(u64, u64)>> = Lazy::new(|| Mutex::new((0, 0)));
@@ -81,42 +86,12 @@ fn decode_graph(bytes: &[u8]) -> Result<MemoryPersistor, String> {
     let graph = MemoryPersistor::new();
     let mut offset = 0;
     while offset < bytes.len() {
-        let kind = bytes[offset];
-        offset += 1;
-        let take_word = |offset: &mut usize| -> Result<Word, String> {
-            let end = offset.checked_add(SIZE).ok_or("graph overflow")?;
-            let word = bytes
-                .get(*offset..end)
-                .ok_or("truncated graph")?
-                .try_into()
-                .map_err(|_| "word")?;
-            *offset = end;
-            Ok(word)
-        };
-        let expected = take_word(&mut offset)?;
-        let actual = match kind {
-            1 => graph.branch_set(
-                take_word(&mut offset)?,
-                take_word(&mut offset)?,
-                take_word(&mut offset)?,
-            ),
-            2 => {
-                let end = offset.checked_add(4).ok_or("graph overflow")?;
-                let length = u32::from_be_bytes(
-                    bytes
-                        .get(offset..end)
-                        .ok_or("leaf length")?
-                        .try_into()
-                        .unwrap(),
-                ) as usize;
-                offset = end;
-                let end = offset.checked_add(length).ok_or("leaf overflow")?;
-                let content = bytes.get(offset..end).ok_or("truncated leaf")?.to_vec();
-                offset = end;
-                graph.leaf_set(content)
-            }
-            3 => graph.stump_set(take_word(&mut offset)?),
-            _ => return Err("invalid graph node kind".into()),
+        use crate::graph_codec::{Node, decode};
+        let (expected, node) = decode(bytes, &mut offset)?;
+        let actual = match node {
+            Node::Branch(left, right, digest) => graph.branch_set(left, right, digest),
+            Node::Leaf(content) => graph.leaf_set(content.to_vec()),
+            Node::Stump(digest) => graph.stump_set(digest),
         }
         .map_err(|_| "invalid graph node")?;
         if actual != expected {
@@ -126,28 +101,28 @@ fn decode_graph(bytes: &[u8]) -> Result<MemoryPersistor, String> {
     Ok(graph)
 }
 
+type AttemptResult = (String, Word, bool, MemoryPersistor, Vec<RootPin<'static>>);
+
 fn run_once(
     compiled: &Compiled,
     record: Word,
     state: Word,
-    genesis: &[u8],
     query: &str,
     scenario: Option<ScenarioContext>,
     budget: SharedBudget,
-) -> Result<(String, Word, bool, MemoryPersistor), String> {
-    run_once_with_persistor(compiled, record, state, genesis, query, scenario, budget, None)
+) -> Result<AttemptResult, String> {
+    run_once_with_persistor(compiled, record, state, query, scenario, budget, None)
 }
 
 fn run_once_with_persistor(
     compiled: &Compiled,
     record: Word,
     state: Word,
-    genesis: &[u8],
     query: &str,
     scenario: Option<ScenarioContext>,
     budget: SharedBudget,
     isolated_persistor: Option<MemoryPersistor>,
-) -> Result<(String, Word, bool, MemoryPersistor), String> {
+) -> Result<AttemptResult, String> {
     let reservation = MemoryReservation::enter(budget.clone(), compiled.memory_minimum_bytes)?;
     let mut store = Store::new(compiled.engine.clone());
     let env = FunctionEnv::new(
@@ -158,6 +133,7 @@ fn run_once_with_persistor(
             record,
             scenario,
             isolated_persistor,
+            record_pins: Vec::new(),
             capability_cache: HashMap::new(),
             capability_pending: HashMap::new(),
             persist_response: None,
@@ -214,11 +190,9 @@ fn run_once_with_persistor(
         .exports
         .get_typed_function(&store, "kernel_result_length")
         .map_err(|error| error.to_string())?;
-    let genesis_len = u32::try_from(genesis.len()).map_err(|_| "genesis too large")?;
     let query_len = u32::try_from(query.len()).map_err(|_| "query too large")?;
-    let request_capacity = (SIZE * 2 + 4 + 4)
-        .checked_add(genesis.len())
-        .and_then(|length| length.checked_add(query.len()))
+    let request_capacity = (SIZE * 2 + 4)
+        .checked_add(query.len())
         .ok_or("kernel request too large")?;
     if request_capacity > KERNEL_REQUEST_LIMIT {
         return Err("kernel request exceeded".into());
@@ -227,9 +201,7 @@ fn run_once_with_persistor(
     let mut request = Vec::with_capacity(request_capacity);
     request.extend(record);
     request.extend(state);
-    request.extend(genesis_len.to_be_bytes());
     request.extend(query_len.to_be_bytes());
-    request.extend(genesis);
     request.extend(query.as_bytes());
     debug_assert_eq!(request.len(), request_capacity);
     let request_len = i32::try_from(request.len()).map_err(|_| "kernel request too large")?;
@@ -331,14 +303,8 @@ fn run_once_with_persistor(
         state_new,
         external,
         decode_graph(&response[graph_start..])?,
+        std::mem::take(&mut env.as_mut(&mut store).record_pins),
     ))
-}
-
-struct TempRoot(Word);
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = PERSISTOR.root_delete(self.0);
-    }
 }
 
 #[cfg(target_env = "gnu")]
@@ -380,11 +346,10 @@ pub(crate) fn health_check() -> Result<(), String> {
             NULL,
         )
         .map_err(|_| "health genesis branch")?;
-    let (output, state_new, external, _) = run_once_with_persistor(
+    let (output, state_new, external, _, _) = run_once_with_persistor(
         &compiled,
         NULL,
         state,
-        genesis,
         "#t",
         None,
         request_budget(Arc::new(Mutex::new(0))),
@@ -433,16 +398,13 @@ fn evaluate_record_with_budget(
             } else {
                 None
             };
-            let state = match PERSISTOR.root_get(record) {
-                Ok(value) => value,
-                Err(_) => return error("record unavailable"),
-            };
-            let temp = match PERSISTOR.root_temp(state) {
-                Ok(value) => value,
+            let pinned = match PERSISTOR.root_pin(record) {
+                Ok(Some(snapshot)) => snapshot,
+                Ok(None) => return error("record unavailable"),
                 Err(_) => return error("temporary root unavailable"),
             };
             drop(snapshot);
-            (state, TempRoot(temp))
+            pinned
         };
         #[cfg(test)]
         if runs == 0 {
@@ -455,18 +417,19 @@ fn evaluate_record_with_budget(
                 barrier.wait();
             }
         }
-        let genesis = match PERSISTOR
+        // Preserve the host's loader size bound; the guest loads the record itself.
+        if PERSISTOR
             .branch_get(state)
             .and_then(|branch| leaf_get_bounded(branch.0, CAPABILITY_BODY_LIMIT))
+            .is_err()
         {
-            Ok(value) => value,
-            Err(_) => return error("genesis unavailable"),
-        };
-        let (output, state_new, external, graph) = match run_once(
+            return error("record loader unavailable");
+        }
+        // Keep guest-observed snapshots alive until the host commits or abandons this attempt.
+        let (output, state_new, external, graph, _record_pins) = match run_once(
             &compiled,
             record,
             state,
-            &genesis,
             query,
             scenario.clone(),
             budget.clone(),
@@ -476,6 +439,11 @@ fn evaluate_record_with_budget(
         };
         #[cfg(test)]
         {
+            let pause = TEST_COMMIT_PAUSES.lock().expect("test commit pauses").remove(&record);
+            if let Some((arrived, resume)) = pause {
+                arrived.send(_record_pins.iter().map(RootPin::handle).collect()).expect("test observer");
+                resume.recv_timeout(Duration::from_secs(10)).expect("test resume");
+            }
             *TEST_EVALUATIONS
                 .lock()
                 .expect("test evaluation counts")
@@ -494,9 +462,10 @@ fn evaluate_record_with_budget(
         } else {
             None
         };
-        if PERSISTOR.root_get(record).ok() == Some(state)
-            && PERSISTOR.root_set(record, state, state_new, &graph).is_ok()
-        {
+        if matches!(
+            PERSISTOR.root_set(record, Some(state_new), RootExpectation::Exact(Some(state)), Some(&graph)),
+            Ok(true)
+        ) {
             drop(commit);
             drop(temp);
             debug_assert_eq!(PERSISTOR.root_get(record).ok(), Some(state_new));

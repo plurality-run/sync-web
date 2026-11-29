@@ -126,22 +126,14 @@ and returns `"Success (N checks)"`; it is also useful after explicit awaits when
 nothing remains. Action thunks contain `#<undefined>` before collection and
 their actual result afterward.
 
-Run any one scenario set with the same flat command shape:
+Run the canonical suite from the repository root with
+`journal/target/debug/records-test --suite records/tests/suite.toml --jobs 13`.
+`Fresh Control Journal Test` uses the current Control installer. The legacy
+Interface scenarios below use `interface-harness.scm` and remain registered
+for their non-Tree coverage, but their setup still requires the former
+`records/lisp/tree.scm` path. Do not substitute the archived implementation.
 
-```sh
-journal/target/debug/records-test \
-  records/tests/interface/interface-harness.scm \
-  records/tests/interface/test-federation.scm \
-  records/lisp/root.scm \
-  records/lisp/standard.scm \
-  records/lisp/log-chain.scm \
-  records/lisp/tree.scm \
-  records/lisp/ledger.scm \
-  records/lisp/authorization.scm \
-  records/lisp/interface.scm
-```
-
-Current independent sets are:
+Legacy scenario examples:
 
 - `test-basic.scm` — 175 integrated Interface, scheduler, and Ledger workflow checks;
 - `test-federation.scm` — 134 Federation protocol checks over real

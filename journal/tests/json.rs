@@ -27,6 +27,23 @@ fn test_json_to_scheme_basic_types() {
 }
 
 #[test]
+fn test_nested_unicode_string_codec_roundtrip() {
+    for text in [
+        "\u{2019}",
+        "caf\u{00e9}",
+        "\u{4e2d}\u{6587}",
+        "\u{1f642}",
+        "quote \" slash \\ \u{2019}",
+        "control \u{1} \u{2019}",
+    ] {
+        let value = json!(["exp", {"*type/string*": text}]);
+        let encoded = json2lisp(&value).unwrap();
+        assert!(!encoded.contains("encoding-error"), "{encoded:?}");
+        assert_eq!(lisp2json(&encoded).unwrap(), value, "{text:?}");
+    }
+}
+
+#[test]
 fn test_json_to_scheme_arrays() {
     // Test empty array
     let scheme = json2lisp(&json!([])).unwrap();

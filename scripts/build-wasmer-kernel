@@ -103,7 +103,7 @@ SOURCE_MANIFEST="$OUT/source.sha256"
   find journal/src journal/external/s7 journal/wasm-kernel \
     -type f ! -path '*/target/*' ! -name Cargo.lock \
     -print0 | sort -z | xargs -0 sha256sum
-  sha256sum journal/wrapper.h journal/Cargo.toml journal/Cargo.lock \
+  sha256sum journal/build.rs journal/s7-printer.rs journal/wrapper.h journal/Cargo.toml journal/Cargo.lock \
     journal/wasm-kernel/Cargo.lock journal/wasm-kernel/aot-builder/Cargo.lock \
     scripts/build-wasmer-kernel
 ) > "$SOURCE_MANIFEST"

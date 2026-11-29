@@ -37,21 +37,19 @@ impl ScenarioEnvironment {
 
     /// Create an empty journal record with an explicit identifier.
     pub fn create_record(&self, record: Word) -> Result<(), String> {
-        PERSISTOR
-            .root_new(
-                record,
-                PERSISTOR
-                    .branch_set(
-                        PERSISTOR
-                            .leaf_set(GENESIS_STR.as_bytes().to_vec())
-                            .map_err(|error| format!("Could not create genesis leaf: {error:?}"))?,
-                        NULL,
-                        NULL,
-                    )
-                    .map_err(|error| format!("Could not create genesis branch: {error:?}"))?,
+        let genesis = PERSISTOR
+            .branch_set(
+                PERSISTOR.leaf_set(GENESIS_STR.as_bytes().to_vec())
+                    .map_err(|error| format!("Could not create genesis leaf: {error:?}"))?,
+                NULL,
+                NULL,
             )
-            .map(|_| ())
-            .map_err(|error| format!("Could not create journal record: {error:?}"))
+            .map_err(|error| format!("Could not create genesis branch: {error:?}"))?;
+        match PERSISTOR.root_set(record, Some(genesis), crate::persistor::RootExpectation::Exact(None), None) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("Could not create journal record: handle already exists".into()),
+            Err(error) => Err(format!("Could not create journal record: {error:?}")),
+        }
     }
 
     /// Set the global discrete scenario time observed by subsequent evaluation.

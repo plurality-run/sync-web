@@ -3,15 +3,16 @@ use crate::extensions::crypto::{
     primitive_s7_crypto_generate, primitive_s7_crypto_sign, primitive_s7_crypto_verify,
 };
 use crate::extensions::system::{primitive_s7_system_time_unix, primitive_s7_system_time_utc};
-use crate::serialization::{primitive_s7_sync_deserialize, primitive_s7_sync_serialize};
 use crate::{SYNC_NODE_TAG, s7};
 use std::ffi::CString;
 
 mod host;
+mod merge;
 mod network;
 mod node;
 mod records;
 mod sandbox;
+mod slice;
 mod support;
 
 pub(crate) use network::*;
@@ -39,13 +40,12 @@ pub(crate) fn journal_evaluator() -> Evaluator {
             primitive_s7_sync_car(),
             primitive_s7_sync_cdr(),
             primitive_s7_sync_cut(),
-            primitive_s7_sync_create(),
-            primitive_s7_sync_delete(),
+            merge::primitive_s7_sync_merge(),
+            primitive_s7_sync_record(),
             primitive_s7_sync_all(),
             primitive_s7_sync_call(),
             primitive_s7_sync_eval(),
-            primitive_s7_sync_serialize(),
-            primitive_s7_sync_deserialize(),
+            slice::primitive_s7_sync_slice(),
             primitive_s7_sync_safe_setter(),
             primitive_s7_sync_safe_setter_set(),
             primitive_s7_sync_let(),

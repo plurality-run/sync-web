@@ -6,10 +6,12 @@ edition = "2024"
 [[bin]]
 name = "ledger"
 path = "../deploy/bin/ledger/src/main.rs"
+required-features = ["embedded-ledger"]
 
 [features]
 default = ["wasmer-evaluator"]
 test-support = []
+embedded-ledger = ["wasmer-evaluator"]
 wasmer-evaluator = ["dep:wasmer", "dep:wasmer-vm"]
 
 [lints.rust]

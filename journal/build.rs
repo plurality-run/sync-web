@@ -1,5 +1,8 @@
 #![allow(warnings, unused)]
 
+#[path = "s7-printer.rs"]
+mod s7_printer;
+
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
@@ -58,6 +61,8 @@ fn patch_s7(out_path: &Path, msvc: bool) -> (PathBuf, PathBuf) {
         );
     }
 
+    s7_c = s7_printer::patch_utf8_string_printer(s7_c);
+
     fs::write(&s7_c_path, &s7_c).expect("Failed to write patched s7.c");
     fs::write(&s7_h_path, &s7_h).expect("Failed to write patched s7.h");
     fs::write(&wrapper_path, "#include \"s7.h\"\n").expect("Failed to write patched wrapper.h");
@@ -79,6 +84,7 @@ fn main() {
     println!("cargo:rustc-link-search=/path/to/lib");
     println!("cargo:rerun-if-changed=wrapper.h");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=s7-printer.rs");
     println!("cargo:rerun-if-changed=external/s7/s7.c");
     println!("cargo:rerun-if-changed=external/s7/s7.h");
 

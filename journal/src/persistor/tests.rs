@@ -1,5 +1,6 @@
+use super::RootExpectation;
 use super::{
-    BoundedPersistor, DEFAULT_MAX_LEAF_BYTES, DatabasePersistor, MAX_TOTAL_WAL_SIZE,
+    BoundedPersistor, HostRoots, DEFAULT_MAX_LEAF_BYTES, DatabasePersistor, MAX_TOTAL_WAL_SIZE,
     MemoryPersistor, PERSISTENT_COLUMN_FAMILIES, Persistor, SIZE, STORAGE_FORMAT_FILE, Sha256,
     Word, branch_word, check_leaf_length, has_rocksdb_artifacts, initialize_storage_format,
     leaf_word, parse_max_leaf_bytes, stump_word,
@@ -12,6 +13,9 @@ use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::RwLock;
+
+#[path = "durability_tests.rs"]
+mod durability;
 
 #[test]
 fn test_storage_format_directory_entry_errors_fail_closed() {
@@ -38,11 +42,11 @@ fn test_storage_format_marker_read_errors_fail_closed() {
 
 fn assert_bounded_reads(persistor: &dyn BoundedPersistor) {
     for value in 1..=3_u8 {
-        persistor.root_new([value; SIZE], [0; SIZE]).unwrap();
+        persistor.root_set([value; SIZE], Some([0; SIZE]), RootExpectation::Exact(None), None).unwrap();
     }
     assert!(persistor.root_list_bounded(2).is_err());
     assert_eq!(persistor.root_list_bounded(3).unwrap().len(), 3);
-    persistor.root_temp([0; SIZE]).unwrap();
+    let (_, _pin) = persistor.root_pin([1; SIZE]).unwrap().unwrap();
     assert!(persistor.root_list_bounded(3).is_err());
     assert_eq!(persistor.root_list().len(), 3);
     let content = vec![9; 1024];
@@ -55,8 +59,8 @@ fn assert_bounded_reads(persistor: &dyn BoundedPersistor) {
 fn test_max_leaf_configuration_is_bounded_and_fail_closed() {
     assert_eq!(parse_max_leaf_bytes(None), Ok(64 * 1024 * 1024));
     assert_eq!(parse_max_leaf_bytes(Some("4096")), Ok(4096));
-    assert_eq!(parse_max_leaf_bytes(Some("62")), Ok(62));
-    assert!(parse_max_leaf_bytes(Some("61")).is_err());
+    assert_eq!(parse_max_leaf_bytes(Some("1024")), Ok(1024));
+    assert!(parse_max_leaf_bytes(Some("1023")).is_err());
     assert!(parse_max_leaf_bytes(Some("0")).is_err());
     assert!(parse_max_leaf_bytes(Some("invalid")).is_err());
     assert!(parse_max_leaf_bytes(Some("67108865")).is_err());
@@ -65,6 +69,61 @@ fn test_max_leaf_configuration_is_bounded_and_fail_closed() {
         check_leaf_length(DEFAULT_MAX_LEAF_BYTES + 1).unwrap_err().0,
         "Maximum leaf size exceeded"
     );
+}
+
+#[test]
+fn test_record_pin_lifetime() {
+    fn check(storage: &dyn HostRoots) {
+        let handle = [23; SIZE];
+        assert!(storage.root_pin(handle).unwrap().is_none());
+        let leaf = storage.leaf_set(b"retained".to_vec()).unwrap();
+        storage.root_set(handle, Some(leaf), RootExpectation::Exact(None), None).unwrap();
+        let (snapshot, pin) = storage.root_pin(handle).unwrap().unwrap();
+        assert_eq!(snapshot, leaf);
+        assert!(storage.root_pin(pin.handle()).unwrap().is_none());
+        let (second_snapshot, second_pin) = storage.root_pin(handle).unwrap().unwrap();
+        assert_eq!(second_snapshot, snapshot);
+        let replacement = storage.leaf_set(b"replacement".to_vec()).unwrap();
+        assert!(storage.root_set(handle, Some(replacement), RootExpectation::Exact(Some(snapshot)), None).unwrap());
+        drop(pin);
+        assert_eq!(storage.leaf_get(snapshot).unwrap(), b"retained");
+        drop(second_pin);
+        assert!(storage.leaf_get(snapshot).is_err());
+        assert_eq!(storage.root_get(handle).unwrap(), replacement);
+        assert_eq!(storage.leaf_get(replacement).unwrap(), b"replacement");
+    }
+
+    check(&MemoryPersistor::new());
+    let path = format!(".test-record-pin-{:016x}", rand::random::<u64>());
+    check(&DatabasePersistor::new(&path));
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn test_conditional_record_update() {
+    fn check(db: &dyn HostRoots) {
+        let graph = MemoryPersistor::new();
+        let id = [24; SIZE];
+        let digest = [25; SIZE];
+        let child = graph.leaf_set(b"child".to_vec()).unwrap();
+        let full = graph.branch_set(child, [0; SIZE], digest).unwrap();
+        let partial = graph.stump_set(digest).unwrap();
+        assert_ne!(full, partial);
+        assert!(db.root_set(id, Some(full), RootExpectation::Exact(None), Some(&graph)).unwrap());
+        assert!(!db.root_set(id, None, RootExpectation::Exact(Some(partial)), Some(&graph)).unwrap());
+        assert!(!db.root_set(id, Some(partial), RootExpectation::Exact(None), Some(&graph)).unwrap());
+        assert_eq!(db.root_get(id).unwrap(), full);
+        assert_eq!(db.leaf_get(child).unwrap(), b"child");
+        assert!(db.root_set(id, Some(partial), RootExpectation::Any, Some(&graph)).unwrap());
+        assert!(db.leaf_get(child).is_err());
+        assert!(db.root_set(id, None, RootExpectation::Exact(Some(partial)), Some(&graph)).unwrap());
+        assert!(db.root_get(id).is_err());
+        assert!(db.root_set(id, None, RootExpectation::Exact(None), Some(&graph)).unwrap());
+    }
+    check(&MemoryPersistor::new());
+    let path = format!(".test-record-update-{:016x}", rand::random::<u64>());
+    check(&DatabasePersistor::new(&path));
+    fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -138,7 +197,7 @@ fn test_sync_node_word_kinds_are_structurally_separate() {
     assert_ne!(stump, branch);
 }
 
-fn test_cross_kind_lifecycle(persistor: Box<dyn Persistor>) {
+fn test_cross_kind_lifecycle(persistor: Box<dyn HostRoots>) {
     let content = b"same semantic digest".to_vec();
     let digest: Word = Sha256::digest(&content).into();
     let leaf = persistor.leaf_set(content.clone()).expect("leaf");
@@ -149,8 +208,8 @@ fn test_cross_kind_lifecycle(persistor: Box<dyn Persistor>) {
 
     let branch = persistor.branch_set(leaf, stump, digest).expect("branch");
     let handle = [0x55; SIZE];
-    persistor.root_new(handle, branch).expect("root");
-    persistor.root_delete(handle).expect("delete root");
+    persistor.root_set(handle, Some(branch), RootExpectation::Exact(None), None).expect("root");
+    persistor.root_set(handle, None, RootExpectation::Present, None).expect("delete root");
     assert!(persistor.branch_get(branch).is_err());
     assert!(persistor.leaf_get(leaf).is_err());
     assert!(persistor.stump_get(stump).is_err());
@@ -193,7 +252,7 @@ fn test_database_reopens_new_storage_format() {
     let leaf = {
         let persistor = DatabasePersistor::new(path);
         let leaf = persistor.leaf_set(content.clone()).expect("leaf");
-        persistor.root_new(handle, leaf).expect("root");
+        persistor.root_set(handle, Some(leaf), RootExpectation::Exact(None), None).expect("root");
         leaf
     };
     let persistor = DatabasePersistor::new(path);
@@ -283,33 +342,15 @@ fn test_memory_and_database_words_match() {
     let _ = fs::remove_dir_all(path);
 }
 
-fn test_persistence(persistor: Box<dyn Persistor>) {
+fn test_persistence(persistor: Box<dyn HostRoots>) {
     let zeros: Word = [0 as u8; SIZE];
-    let handle = persistor
-        .root_new(zeros, zeros)
-        .expect("Failed to create new root");
-
-    assert!(
-        persistor
-            .root_delete(
-                persistor
-                    .root_temp(zeros)
-                    .expect("Failed to create temp root")
-            )
-            .expect("Failed to delete root")
-            == ()
-    );
-
-    assert!(
-        persistor
-            .root_get(
-                persistor
-                    .root_set(handle, zeros, zeros, persistor.as_ref())
-                    .expect("Failed to set root"),
-            )
-            .expect("Failed to get root")
-            == zeros
-    );
+    let handle = zeros;
+    assert!(persistor.root_set(handle, Some(zeros), RootExpectation::Exact(None), None).unwrap());
+    let (snapshot, pin) = persistor.root_pin(handle).unwrap().unwrap();
+    assert_eq!(snapshot, zeros);
+    drop(pin);
+    assert!(persistor.root_set(handle, Some(zeros), RootExpectation::Exact(Some(zeros)), None).unwrap());
+    assert_eq!(persistor.root_get(handle).unwrap(), zeros);
 
     assert!(
         persistor
@@ -368,7 +409,7 @@ fn test_memory_garbage() {
         .expect("Failed to set branch B");
 
     persistor
-        .root_new(handle, branch_c)
+        .root_set(handle, Some(branch_c), RootExpectation::Exact(None), None)
         .expect("Failed to create new root");
 
     assert!(persistor.roots.read().expect("Failed to lock roots").len() == 1);
@@ -410,7 +451,7 @@ fn test_memory_garbage() {
         .branch_set(leaf_2, leaf_3, zeros)
         .expect("Failed to set branch D");
     persistor
-        .root_set(handle, branch_c, branch_d, &persistor)
+        .root_set(handle, Some(branch_d), RootExpectation::Exact(Some(branch_c)), Some(&persistor))
         .expect("Failed to set root");
 
     assert!(persistor.roots.read().expect("Failed to lock roots").len() == 1);
@@ -474,7 +515,7 @@ fn test_database_garbage() {
         .expect("Failed to set branch C");
 
     persistor
-        .root_new(handle, branch_c)
+        .root_set(handle, Some(branch_c), RootExpectation::Exact(None), None)
         .expect("Failed to create new root");
 
     let cf_count = |db: &RwLock<DB>, cf| {
@@ -499,7 +540,7 @@ fn test_database_garbage() {
         .branch_set(leaf_2, leaf_3, zeros)
         .expect("Failed to set branch D");
     persistor
-        .root_set(handle, branch_c, branch_d, &persistor)
+        .root_set(handle, Some(branch_d), RootExpectation::Exact(Some(branch_c)), Some(&persistor))
         .expect("Failed to set root");
 
     {
@@ -513,7 +554,7 @@ fn test_database_garbage() {
     let _ = fs::remove_dir_all(db);
 }
 
-fn test_root_set_merge_from_source(persistor: Box<dyn Persistor>) {
+fn test_root_set_merge_from_source(persistor: Box<dyn HostRoots>) {
     let zeros: Word = [0 as u8; SIZE];
     let handle: Word = [1 as u8; SIZE];
     let target = Box::new(MemoryPersistor::new());
@@ -525,10 +566,10 @@ fn test_root_set_merge_from_source(persistor: Box<dyn Persistor>) {
         .expect("Failed to set source branch");
 
     target
-        .root_new(handle, zeros)
+        .root_set(handle, Some(zeros), RootExpectation::Exact(None), None)
         .expect("Failed to create target root");
     target
-        .root_set(handle, zeros, branch, persistor.as_ref())
+        .root_set(handle, Some(branch), RootExpectation::Exact(Some(zeros)), Some(persistor.as_ref()))
         .expect("Failed to merge root from source");
 
     assert!(target.root_get(handle).expect("Failed to get target root") == branch);
@@ -565,7 +606,7 @@ fn test_database_root_set_merge_from_source() {
     let _ = fs::remove_dir_all(db);
 }
 
-fn test_root_set_rejects_missing_referenced_node(target: Box<dyn Persistor>) {
+fn test_root_set_rejects_missing_referenced_node(target: Box<dyn HostRoots>) {
     let zeros: Word = [0; SIZE];
     let handle: Word = [8; SIZE];
     let missing_left: Word = [9; SIZE];
@@ -574,9 +615,9 @@ fn test_root_set_rejects_missing_referenced_node(target: Box<dyn Persistor>) {
     let root = source
         .branch_set(missing_left, missing_right, zeros)
         .expect("incomplete branch");
-    target.root_new(handle, zeros).expect("target root");
+    target.root_set(handle, Some(zeros), RootExpectation::Exact(None), None).expect("target root");
 
-    let result = target.root_set(handle, zeros, root, &source);
+    let result = target.root_set(handle, Some(root), RootExpectation::Exact(Some(zeros)), Some(&source));
     assert!(result.is_err());
     assert_eq!(target.root_get(handle).expect("unchanged root"), zeros);
 }
@@ -595,8 +636,8 @@ fn test_database_merge_preserves_bounded_leaf() {
     let leaf = source.leaf_set(content.clone()).unwrap();
     let target = DatabasePersistor::new(path);
     let handle = [12; SIZE];
-    target.root_new(handle, [0; SIZE]).unwrap();
-    target.root_set(handle, [0; SIZE], leaf, &source).unwrap();
+    target.root_set(handle, Some([0; SIZE]), RootExpectation::Exact(None), None).unwrap();
+    target.root_set(handle, Some(leaf), RootExpectation::Exact(Some([0; SIZE])), Some(&source)).unwrap();
     assert_eq!(target.leaf_get_bounded(leaf, 4096).unwrap(), content);
     assert!(target.leaf_get_bounded(leaf, 4095).is_err());
     drop(target);
@@ -623,11 +664,12 @@ fn test_database_repeated_shared_history_updates_remain_complete() {
     let mut state = target
         .branch_set(code, empty, zeros)
         .expect("initial state");
-    target.root_new(handle, state).expect("record root");
+    target.root_set(handle, Some(state), RootExpectation::Exact(None), None).expect("record root");
     let mut values = Vec::new();
 
     for index in 0..500_u32 {
-        let temporary = target.root_temp(state).expect("temporary root");
+        let (snapshot, temporary) = target.root_pin(handle).unwrap().expect("temporary root");
+        assert_eq!(snapshot, state);
         let source = MemoryPersistor::new();
         let value = source
             .leaf_set(index.to_le_bytes().to_vec())
@@ -641,9 +683,9 @@ fn test_database_repeated_shared_history_updates_remain_complete() {
             .branch_set(code, next_history, zeros)
             .expect("next state");
         target
-            .root_set(handle, state, next_state, &source)
+            .root_set(handle, Some(next_state), RootExpectation::Exact(Some(state)), Some(&source))
             .expect("advance state");
-        target.root_delete(temporary).expect("release temporary");
+        drop(temporary);
         state = next_state;
     }
 
@@ -688,7 +730,7 @@ fn test_memory_root_set_merge_from_source_garbage() {
         .branch_set(branch_b, stump_0, zeros)
         .expect("Failed to set target branch C");
     target
-        .root_new(handle, branch_c)
+        .root_set(handle, Some(branch_c), RootExpectation::Exact(None), None)
         .expect("Failed to create target root");
 
     let leaf_2_source = source
@@ -702,7 +744,7 @@ fn test_memory_root_set_merge_from_source_garbage() {
         .expect("Failed to set source branch D");
 
     target
-        .root_set(handle, branch_c, branch_d, &source)
+        .root_set(handle, Some(branch_d), RootExpectation::Exact(Some(branch_c)), Some(&source))
         .expect("Failed to merge source root into target");
 
     assert!(target.roots.read().expect("Failed to lock roots").len() == 1);

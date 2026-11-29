@@ -188,16 +188,16 @@ impl Evaluator {
             if !s7_is_pair(value) {
                 return StatefulEvaluation::Invalid;
             }
-            let output = s7_car(value);
-            let state = s7_cdr(value);
-            if sync_is_node(state) {
+            let state = s7_car(value);
+            let tail = s7_cdr(value);
+            if sync_is_node(state) && s7_is_pair(tail) && s7_is_null(self.sc, s7_cdr(tail)) {
                 return StatefulEvaluation::Success {
-                    output: obj2str(self.sc, output),
+                    output: obj2str(self.sc, s7_car(tail)),
                     state: sync_heap_read(s7_c_object_value(state)),
                 };
             }
-            if s7_is_symbol(output)
-                && CStr::from_ptr(s7_symbol_name(output)).to_bytes() == b"error"
+            if s7_is_symbol(state)
+                && CStr::from_ptr(s7_symbol_name(state)).to_bytes() == b"error"
             {
                 return StatefulEvaluation::Error(obj2str(self.sc, value));
             }
@@ -552,7 +552,7 @@ mod stateful_evaluation_tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
-    fn stateful_evaluation_reads_the_result_pair_structurally() {
+    fn stateful_evaluation_reads_the_result_list_structurally() {
         let evaluator = journal_evaluator();
         let state = [7; 32];
         SESSIONS.write().expect("sessions lock").insert(
@@ -565,7 +565,7 @@ mod stateful_evaluation_tests {
             ),
         );
         let result = evaluator.evaluate_stateful(
-            r#"(cons '(error 'not-an-evaluation-error "data . #u8(0)") (sync-state))"#,
+            r#"(list (sync-state) '(error 'not-an-evaluation-error "data . #u8(0)"))"#,
         );
         SESSIONS.write().expect("sessions lock").remove(&(evaluator.sc as usize));
         match result {

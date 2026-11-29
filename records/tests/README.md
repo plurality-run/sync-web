@@ -30,6 +30,12 @@ persistence, scheduler time, and deterministic randomness do not leak between
 cases. Parallel execution retains manifest-ordered output and does not change
 scheduling inside a case.
 
+The standalone Tree unit test is retired. `legacy-interface-suite.toml`
+preserves 16 legacy Interface workflows; `legacy-transition-suite.toml`
+preserves the three in-place transitions. Both retain their original fixtures
+and still require the missing live Tree. Neither loads archived Tree or is a
+fresh v0.2 acceptance gate.
+
 ## Layout
 
 ```text
@@ -51,23 +57,7 @@ Run one unit case directly while iterating:
 
 ```sh
 journal/target/debug/records-test --unit \
-  records/tests/unit/test-tree.scm \
+  records/tests/unit/test-standard.scm \
   records/tests/unit/unit-harness.scm \
-  records/lisp/standard.scm \
-  records/lisp/tree.scm
-```
-
-Run one Interface case directly:
-
-```sh
-journal/target/debug/records-test \
-  records/tests/interface/interface-harness.scm \
-  records/tests/interface/test-network.scm \
-  records/lisp/root.scm \
-  records/lisp/standard.scm \
-  records/lisp/log-chain.scm \
-  records/lisp/tree.scm \
-  records/lisp/ledger.scm \
-  records/lisp/authorization.scm \
-  records/lisp/interface.scm
+  records/lisp/standard.scm
 ```

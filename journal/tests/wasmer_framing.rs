@@ -1,5 +1,7 @@
 #![cfg(feature = "wasmer-evaluator")]
 
+mod common;
+use common::EVAL_RECORD;
 use journal_sdk::{JOURNAL, Word};
 use rand::RngCore;
 
@@ -14,7 +16,7 @@ fn create_record() -> String {
     let record = hex::encode(record);
     assert_eq!(
         JOURNAL.evaluate(&format!(
-            "(sync-create (hex-string->byte-vector \"{record}\"))"
+            "(sync-record! (hex-string->byte-vector \"{record}\") {EVAL_RECORD} (sync-null))"
         )),
         "#t"
     );
@@ -130,7 +132,7 @@ fn oversized_results_do_not_replay_effects() {
         let mut record: Word = [0; 32];
         rand::thread_rng().fill_bytes(&mut record);
         roots_query.push_str(&format!(
-            "(sync-create (hex-string->byte-vector \"{}\")) ",
+            "(sync-record! (hex-string->byte-vector \"{}\") {EVAL_RECORD} (sync-null)) ",
             hex::encode(record)
         ));
     }

@@ -37,11 +37,19 @@
             (((root 'set!) '(a e g) 10) #t)
 
             ;; delete
-            (((root 'set!) '(a e f) '(nothing)) #t)
-            (((root 'set!) '(a e) '(nothing)) #t)
+            (((root 'delete!) '(a e f)) #t)
+            (((root 'delete!) '(a e)) #t)
 
-            ;; getting
-            (((root 'get) '(a)) '(directory ((c* directory) (c directory) (b value))))
+            ;; Directory procedures are invoked inside the request.
+            ((procedure? ((root 'get) '(a))) #t)
+            ((((root 'get) '(a))) '(c* c b))
+            (((root 'set!) '(literal) '(nothing)) #t)
+            (((root 'get) '(literal)) '(nothing))
+            (((root 'set!) '(literal) #f) #t)
+            (((root 'get) '(literal)) #f)
+            (((root 'delete!) '(literal)) #t)
+            (((root 'get) '(literal))
+             (lambda (result) (and (pair? result) (eq? (car result) 'error))))
             (((root 'get) '(a b)) 2)
             (((root 'get) '(a c d)) 4)
             (((root 'get) '(a c* d)) 4)
@@ -53,15 +61,12 @@
             ;; copying
             (((root 'copy!) '(a) '(a*)) #t)
             (((root 'get) '(a* c d)) 4)
-            ;; Copying a missing source applies normal `(nothing)` deletion
-            ;; semantics and never leaves a directory ghost.
+            ;; Preserve the existing copy behavior for an absent source.
             (((root 'set!) '(copy-target) 'old) #t)
             (((root 'copy!) '(missing) '(copy-target)) #t)
-            (((root 'get) '(copy-target)) '(nothing))
-            (((root 'get) '())
-             (lambda (result)
-               (and (pair? result) (eq? (car result) 'directory)
-                    (not (assoc 'copy-target (cadr result))))))
+            (((root 'get) '(copy-target))
+             (lambda (result) (and (pair? result) (eq? (car result) 'error))))
+            ((((root 'get) '())) (lambda (result) (not (memq 'copy-target result))))
 
             ;; Root remains a path map: scalar writes and scalar copies cannot
             ;; replace the complete directory at the empty path.
@@ -81,4 +86,14 @@
 
             ;; equivalency
             (((root 'equal?) '(b) '(b*)) #f)
-            (((root 'equivalent?) '(b) '(b*)) #t))))))
+            (((root 'equivalent?) '(b) '(b*)) #t)
+
+            ;; Rotation does not require an installed hook.
+            ((*set-secret* "wrong" "next")
+             (lambda (result) (and (pair? result) (eq? (car result) 'error))))
+            ((*set-secret* "pass" "next") #t)
+            ((*call* "pass" (lambda (root) #t))
+             (lambda (result) (and (pair? result) (eq? (car result) 'error))))
+            ((*call* "next" (lambda (root) ((root 'get) '(a b)))) 2)
+            ((*call* "next" (lambda (root) ((root 'delete!) '()))) #t)
+            ((*call* "next" (lambda (root) (((root 'get) '())))) '()))))))

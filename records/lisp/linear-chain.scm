@@ -29,8 +29,11 @@
     ;;   Returns:
     ;;     sync node: proof chain node with header.
     (let* ((index ((self '~adjust) index))
-           (main (self (make-list (+ (- ((self 'size)) index) 1) 1))))
-      (sync-cons (self '(0)) (sync-cons (expression->byte-vector (+ index 1)) main))))
+           (count (+ index 1))
+           (main (let loop ((node (self '(1 1))) (skip (- ((self 'size)) count)))
+                   (if (zero? skip) node
+                       (loop (sync-cdr node) (- skip 1))))))
+      (sync-cons (self '(0)) (sync-cons (expression->byte-vector count) main))))
 
   (define-method (digest self (index (- ((self 'size)) 1)))
     ;; Digest of proof chain at index.

@@ -33,7 +33,7 @@ RUN test "$SOURCE_COMMIT" != unknown && \
     scripts/check-journal-image-config.py && \
     scripts/check-clang-feature-graph.sh non-musl > /tmp/clang-feature-tree.txt && \
     rustc -Vv > /tmp/rustc.txt && cargo -Vv > /tmp/cargo.txt && dpkg-query -W > /tmp/builder-packages.txt && \
-    cargo build --release --locked --features wasmer-evaluator --bin journal-sdk --bin ledger && \
+    cargo build --release --locked --features embedded-ledger --bin journal-sdk --bin ledger && \
     RUST_TEST_THREADS=1 cargo test --release --locked --features wasmer-evaluator && \
     cp target/release/journal-sdk /tmp/journal-sdk && \
     cp target/release/ledger /tmp/ledger && \
@@ -63,6 +63,7 @@ RUN test "$TARGETARCH" = amd64 && apt-get update && DEBIAN_FRONTEND=noninteracti
 
 WORKDIR /srv
 COPY --from=builder /tmp/journal-sdk /srv/journal-sdk
+COPY --from=builder /tmp/ledger /srv/ledger
 COPY journal/kernel.wasmer /srv/kernel.wasmer
 COPY --from=builder /tmp/rustc.txt /srv/build-provenance/rustc.txt
 COPY --from=builder /tmp/cargo.txt /srv/build-provenance/cargo.txt

@@ -1,3 +1,6 @@
+#[path = "../s7-printer.rs"]
+mod s7_printer;
+
 use sha2::Digest;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -33,6 +36,7 @@ fn generated_s7(out: &Path) -> PathBuf {
         "#if defined(_MSC_VER) || defined(__MINGW32__) || defined(__wasi__)",
     );
     let path = out.join("generated-s7.c");
+    text = s7_printer::patch_utf8_string_printer(text);
     fs::write(&path, text).expect("write generated s7");
     path
 }
@@ -41,6 +45,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../external/s7/s7.c");
     println!("cargo:rerun-if-changed=../external/s7/s7.h");
     println!("cargo:rerun-if-changed=../wrapper.h");
+    println!("cargo:rerun-if-changed=../s7-printer.rs");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let source = generated_s7(&out);
     cc::Build::new()

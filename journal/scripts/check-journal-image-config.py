@@ -125,7 +125,7 @@ build = (ROOT / "scripts" / "build-journal-image").read_text()
 ledger_workflow = (ROOT.parent / ".github" / "workflows" / "ledger.yml").read_text()
 ignore = {line.strip() for line in (ROOT / ".dockerignore").read_text().splitlines()}
 common = (
-    "cargo build --release --locked --features wasmer-evaluator --bin journal-sdk --bin ledger",
+    "cargo build --release --locked --features embedded-ledger --bin journal-sdk --bin ledger",
     "RUST_TEST_THREADS=1 cargo test --release --locked --features wasmer-evaluator",
     "SYNC_WEB_WASMER_KERNEL_SHA256=$AOT_SHA256",
     'sync-web.aot-sha256="$AOT_SHA256"',

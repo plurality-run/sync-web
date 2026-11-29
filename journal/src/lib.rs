@@ -13,20 +13,19 @@ use crate::cache::{
     ResolveSource, ResolvedNode, resolve_branch_with, resolve_node_with, resolve_stump_with,
 };
 pub use crate::config::Config;
-use crate::evaluator::{Primitive, StatefulEvaluation, Type, json2lisp, lisp2json, obj2str};
+use crate::evaluator::{Primitive, Type, json2lisp, lisp2json, obj2str};
+#[cfg(feature = "wasm-kernel")]
+use crate::evaluator::StatefulEvaluation;
+use log::debug;
 use crate::persistor::{MemoryPersistor, PERSISTOR, Persistor, maximum_leaf_bytes};
 pub use crate::persistor::{SIZE, Word};
 use crate::scenario_context::ScenarioContext;
-use crate::serialization::{
-    serialization_trace_active, serialization_trace_child, serialization_trace_pair,
-};
 use libc;
-use log::{debug, info, warn};
 use once_cell::sync::Lazy;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use evaluator as s7;
 use sha2::{Digest, Sha256};
@@ -38,10 +37,11 @@ use std::os::raw::c_uchar;
 mod cache;
 mod config;
 pub mod evaluator;
+#[cfg(any(feature = "wasm-kernel", feature = "wasmer-evaluator", test))]
+mod graph_codec;
 mod persistor;
 mod primitives;
 mod scenario_context;
-mod serialization;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 #[cfg(feature = "wasmer-evaluator")]
@@ -58,22 +58,33 @@ pub static JOURNAL: Lazy<Journal> = Lazy::new(|| Journal::new());
 
 pub(crate) const SYNC_NODE_TAG: i64 = 0;
 
-const GENESIS_STR: &str = "(lambda (*sync-state* query) (cons (eval query) *sync-state*))";
+const GENESIS_STR: &str = "(lambda (*sync-state*) (lambda (query) (let ((result (eval query))) (list *sync-state* result))))";
+
+fn record_invocation(query: &str) -> String {
+    format!(
+        "((sync-eval (sync-state)) (read (open-input-string \"{}\")))",
+        escape_scheme_string(query),
+    )
+}
 
 pub(crate) const NULL: Word = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
+
+#[cfg(not(feature = "wasm-kernel"))]
+use crate::persistor::RootPin;
 
 pub(crate) struct Session {
     pub(crate) record: Word,
     pub(crate) state: Word,
     pub(crate) persistor: MemoryPersistor,
     pub(crate) cache: Arc<Mutex<HashMap<(String, String, Vec<u8>), Vec<u8>>>>,
-    pub(crate) serialization_query_locs: HashMap<String, s7::s7_int>,
     pub(crate) sync_eval_header_cache: HashMap<Word, Vec<u8>>,
     pub(crate) sync_let_base_env_loc: Option<s7::s7_int>,
     pub(crate) sync_let_boundaries: Vec<s7::s7_int>,
     pub(crate) external_called: bool,
+    #[cfg(not(feature = "wasm-kernel"))]
+    record_pins: Vec<RootPin<'static>>,
     pub(crate) scenario: Option<ScenarioContext>,
 }
 
@@ -89,11 +100,12 @@ impl Session {
             state,
             persistor,
             cache,
-            serialization_query_locs: HashMap::new(),
             sync_eval_header_cache: HashMap::new(),
             sync_let_base_env_loc: None,
             sync_let_boundaries: Vec::new(),
             external_called: false,
+            #[cfg(not(feature = "wasm-kernel"))]
+            record_pins: Vec::new(),
             scenario: None,
         }
     }
@@ -120,14 +132,6 @@ pub(crate) fn scenario_unix_time(sc: *mut s7::s7_scheme) -> Option<i64> {
         .map(ScenarioContext::unix_time)
 }
 
-struct CallOnDrop<F: FnMut()>(F);
-
-impl<F: FnMut()> Drop for CallOnDrop<F> {
-    fn drop(&mut self) {
-        (self.0)();
-    }
-}
-
 #[derive(Debug)]
 pub struct JournalAccessError(pub Word);
 
@@ -138,12 +142,6 @@ static RUNS: usize = 1;
 
 fn escape_scheme_string(value: &str) -> String {
     value.replace('\\', "\\\\").replace('\"', "\\\"")
-}
-
-fn warn_on_error_result(error: bool) {
-    if error {
-        warn!("Evaluation returned error form; request and result omitted");
-    }
 }
 
 /// Journals are the primary way that application developers
@@ -238,18 +236,14 @@ impl Journal {
         if maximum_leaf_bytes().is_err() {
             return journal();
         }
-        let _ = PERSISTOR.root_new(
-            NULL,
-            PERSISTOR
-                .branch_set(
-                    PERSISTOR
-                        .leaf_set(GENESIS_STR.as_bytes().to_vec())
-                        .expect("Failed to create genesis leaf"),
-                    NULL,
-                    NULL,
-                )
-                .expect("Failed to create genesis branch"),
-        );
+        let genesis = PERSISTOR
+            .branch_set(
+                PERSISTOR.leaf_set(GENESIS_STR.as_bytes().to_vec()).expect("Failed to create genesis leaf"),
+                NULL,
+                NULL,
+            )
+            .expect("Failed to create genesis branch");
+        let _ = PERSISTOR.root_set(NULL, Some(genesis), crate::persistor::RootExpectation::Exact(None), None);
         journal()
     }
 
@@ -350,177 +344,7 @@ impl Journal {
                 error.0.replace('"', "'")
             );
         }
-        #[cfg(not(feature = "wasm-kernel"))]
-        {
-            wasmer_runtime::evaluate_record(self, record, query, scenario)
-        }
-        #[cfg(feature = "wasm-kernel")]
-        {
-            self.evaluate_record_native_with_context(record, query, scenario)
-        }
-    }
-
-    fn evaluate_record_native_with_context(
-        &self,
-        record: Word,
-        query: &str,
-        scenario: Option<ScenarioContext>,
-    ) -> String {
-        let mut runs = 0;
-        let cache = Arc::new(Mutex::new(HashMap::new()));
-
-        let start = Instant::now();
-        debug!("Evaluating request; body omitted");
-
-        loop {
-            let _lock1 = if runs >= RUNS {
-                Some(LOCK.lock().expect("Failed to acquire concurrency lock"))
-            } else {
-                None
-            };
-
-            let (state_old, record_temp) = {
-                let _lock2 = match _lock1 {
-                    Some(_) => None,
-                    None => Some(LOCK.lock().expect("Failed to acquire secondary lock")),
-                };
-                let state_old = PERSISTOR
-                    .root_get(record)
-                    .expect("Failed to get current state");
-                let record_temp = PERSISTOR
-                    .root_temp(state_old)
-                    .expect("Failed to create temporary record");
-                (state_old, record_temp)
-            };
-
-            let _record_dropper = CallOnDrop(|| {
-                PERSISTOR
-                    .root_delete(record_temp)
-                    .expect("Failed to delete temporary record");
-            });
-
-            let genesis_branch = PERSISTOR
-                .branch_get(state_old)
-                .expect("Failed to get genesis branch");
-
-            let genesis_func = PERSISTOR
-                .leaf_get(genesis_branch.0)
-                .expect("Failed to get genesis function")
-                .to_vec();
-
-            let genesis_str = String::from_utf8_lossy(&genesis_func);
-
-            let evaluator = journal_evaluator();
-            install_sync_let_runtime(&evaluator);
-
-            let persistor_initial = MemoryPersistor::new();
-
-            match PERSISTOR.branch_get(state_old) {
-                Ok((left, right, digest)) => persistor_initial
-                    .branch_set(left, right, digest)
-                    .expect("Could not set state root branch to session persistor"),
-                Err(_) => panic!("Could not set state root branch to session persistor"),
-            };
-
-            SESSIONS
-                .write()
-                .expect("Failed to acquire sessions lock")
-                .insert(evaluator.sc as usize, {
-                    let mut session =
-                        Session::new(record, state_old, persistor_initial, cache.clone());
-                    session.scenario = scenario.clone();
-                    session
-                });
-
-            let _session_dropper = CallOnDrop(|| {
-                let removed = SESSIONS
-                    .write()
-                    .expect("Failed to acquire sessions lock for cleanup")
-                    .remove(&(evaluator.sc as usize));
-                if let Some(session) = removed {
-                    unsafe {
-                        if let Some(location) = session.sync_let_base_env_loc {
-                            s7::s7_gc_unprotect_at(evaluator.sc, location);
-                        }
-                        for location in session.serialization_query_locs.into_values() {
-                            s7::s7_gc_unprotect_at(evaluator.sc, location);
-                        }
-                    }
-                }
-            });
-
-            let expr = format!(
-                "((eval {}) (sync-state) (read (open-input-string \"{}\")))",
-                genesis_str,
-                escape_scheme_string(query),
-            );
-
-            let result = evaluator.evaluate_stateful(expr.as_str());
-            runs += 1;
-
-            let (persistor, external_called) = {
-                let session = SESSIONS.read().expect("Failed to acquire sessions lock");
-                let session = session
-                    .get(&(evaluator.sc as usize))
-                    .expect("Session not found in SESSIONS map");
-                (session.persistor.clone(), session.external_called)
-            };
-
-            let (output, state_new, error_result) = match result {
-                StatefulEvaluation::Success { output, state } => (output, state, false),
-                StatefulEvaluation::Error(error) => (error, state_old, true),
-                StatefulEvaluation::Invalid => (
-                    String::from("(error 'sync-format \"Invalid return format\")"),
-                    state_old,
-                    true,
-                ),
-            };
-
-            if external_called && state_old != state_new {
-                let output = String::from(
-                    "(error 'external-state-error \"Request called an external function and changed state\")",
-                );
-                warn_on_error_result(true);
-                debug!("Completed request in {:?}; body and result omitted", start.elapsed());
-                return output;
-            }
-
-            match state_old == state_new {
-                true => {
-                    warn_on_error_result(error_result);
-                    debug!("Completed request in {:?}; body and result omitted", start.elapsed());
-                    return output;
-                }
-                false => match state_old
-                    == PERSISTOR
-                        .root_get(record)
-                        .expect("Failed to get record state for comparison")
-                {
-                    true => {
-                        let _lock2 = match _lock1 {
-                            Some(_) => None,
-                            None => Some(LOCK.lock().expect("Failed to acquire secondary lock")),
-                        };
-
-                        match PERSISTOR.root_set(record, state_old, state_new, &persistor) {
-                            Ok(_) => {
-                                warn_on_error_result(error_result);
-                                debug!("Completed request in {:?}; body and result omitted", start.elapsed());
-                                return output;
-                            }
-                            Err(_) => {
-                                info!("Rerunning request (x{}) due to concurrency collision; body omitted", runs);
-                                continue;
-                            }
-                        }
-                    }
-                    false => {
-                        info!("Rerunning request (x{}) due to concurrency collision; body omitted", runs);
-                        continue;
-                    }
-                },
-            }
-        }
+        wasmer_runtime::evaluate_record(self, record, query, scenario)
     }
 }
 
@@ -528,7 +352,7 @@ impl Journal {
 static KERNEL_RESPONSE: Lazy<Mutex<Vec<u8>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
 #[cfg(feature = "wasm-kernel")]
-fn kernel_evaluate_inner(record: Word, state_old: Word, genesis: &str, query: &str) -> Vec<u8> {
+fn kernel_evaluate_inner(record: Word, state_old: Word, query: &str) -> Vec<u8> {
     let evaluator = journal_evaluator();
     unsafe {
         s7::s7_eval_c_string(
@@ -555,12 +379,7 @@ fn kernel_evaluate_inner(record: Word, state_old: Word, genesis: &str, query: &s
             Arc::new(Mutex::new(HashMap::new())),
         ),
     );
-    let expression = format!(
-        "((eval {}) (sync-state) (read (open-input-string \"{}\")))",
-        genesis,
-        escape_scheme_string(query),
-    );
-    let result = evaluator.evaluate_stateful(&expression);
+    let result = evaluator.evaluate_stateful(&record_invocation(query));
     let session = SESSIONS
         .write()
         .expect("sessions lock")
@@ -569,9 +388,6 @@ fn kernel_evaluate_inner(record: Word, state_old: Word, genesis: &str, query: &s
     unsafe {
         if let Some(location) = session.sync_let_base_env_loc {
             s7::s7_gc_unprotect_at(evaluator.sc, location);
-        }
-        for location in session.serialization_query_locs.values() {
-            s7::s7_gc_unprotect_at(evaluator.sc, *location);
         }
     }
     let (output, state_new) = match result {
@@ -617,28 +433,20 @@ pub unsafe extern "C" fn kernel_free(pointer: *mut u8) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kernel_evaluate(pointer: *const u8, length: usize) -> i32 {
     let request = unsafe { std::slice::from_raw_parts(pointer, length) };
-    if request.len() < SIZE * 2 + 8 {
+    const HEADER_LEN: usize = SIZE * 2 + 4;
+    if request.len() < HEADER_LEN {
         return -1;
     }
     let record: Word = request[..SIZE].try_into().expect("record shape");
     let state: Word = request[SIZE..SIZE * 2].try_into().expect("state shape");
-    let genesis_len = u32::from_be_bytes(request[64..68].try_into().unwrap()) as usize;
-    let query_len = u32::from_be_bytes(request[68..72].try_into().unwrap()) as usize;
-    if 72usize
-        .checked_add(genesis_len)
-        .and_then(|n| n.checked_add(query_len))
-        != Some(request.len())
-    {
+    let query_len = u32::from_be_bytes(request[SIZE * 2..HEADER_LEN].try_into().unwrap()) as usize;
+    if HEADER_LEN.checked_add(query_len) != Some(request.len()) {
         return -3;
     }
-    let Ok(genesis) = std::str::from_utf8(&request[72..72 + genesis_len]) else {
-        return -4;
-    };
-    let Ok(query) = std::str::from_utf8(&request[72 + genesis_len..]) else {
+    let Ok(query) = std::str::from_utf8(&request[HEADER_LEN..]) else {
         return -5;
     };
-    *KERNEL_RESPONSE.lock().expect("response lock") =
-        kernel_evaluate_inner(record, state, genesis, query);
+    *KERNEL_RESPONSE.lock().expect("response lock") = kernel_evaluate_inner(record, state, query);
     0
 }
 

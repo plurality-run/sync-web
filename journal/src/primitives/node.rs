@@ -1,3 +1,4 @@
+use super::slice::trace_pair;
 use super::support::*;
 use crate::*;
 
@@ -377,7 +378,7 @@ pub(crate) fn primitive_s7_sync_cons() -> Primitive {
 
                         match persistor.branch_set(left, right, digest) {
                             Ok(pair) => {
-                                serialization_trace_pair(sc, pair, left, right);
+                                trace_pair(sc, pair, left, right);
                                 s7::s7_make_c_object(sc, SYNC_NODE_TAG, sync_heap_make(pair))
                             }
                             Err(_) => {

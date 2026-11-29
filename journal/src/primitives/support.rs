@@ -1,3 +1,4 @@
+use super::slice::trace_child;
 use super::sandbox::*;
 use crate::*;
 
@@ -142,7 +143,7 @@ pub(crate) unsafe fn sync_cxr(
             true => match resolve_branch_with(&persistor, word) {
                 Some(((left, right, _), _)) => {
                     let child = selector((left, right));
-                    serialization_trace_child(sc, word, child, left_side);
+                    trace_child(sc, word, child, left_side);
                     child_return(child)
                 }
                 None => sync_error(
@@ -196,70 +197,4 @@ pub(crate) fn session_persistor_for(sc: *mut s7::s7_scheme) -> MemoryPersistor {
         .expect("Session not found for given context")
         .persistor
         .clone()
-}
-
-pub(crate) unsafe fn session_serialization_query_get(
-    sc: *mut s7::s7_scheme,
-    source: &str,
-) -> Option<s7::s7_pointer> {
-    unsafe {
-        SESSIONS
-            .read()
-            .expect("Failed to acquire SESSIONS lock")
-            .get(&(sc as usize))
-            .and_then(|session| session.serialization_query_locs.get(source))
-            .map(|location| s7::s7_gc_protected_at(sc, *location))
-    }
-}
-
-pub(crate) unsafe fn session_serialization_query_store(
-    sc: *mut s7::s7_scheme,
-    source: String,
-    expression: s7::s7_pointer,
-) -> s7::s7_pointer {
-    unsafe {
-        let location = s7::s7_gc_protect(sc, expression);
-        SESSIONS
-            .write()
-            .expect("Failed to acquire SESSIONS lock")
-            .get_mut(&(sc as usize))
-            .expect("Session not found for given context")
-            .serialization_query_locs
-            .insert(source, location);
-        expression
-    }
-}
-
-pub(crate) unsafe fn serialization_query_environment(
-    sc: *mut s7::s7_scheme,
-) -> (s7::s7_pointer, s7::s7_int) {
-    unsafe {
-        let environment = sync_let_env(sc);
-        for name in [c"sync-serialize", c"sync-deserialize"] {
-            s7::s7_define(
-                sc,
-                environment.value,
-                s7::s7_make_symbol(sc, name.as_ptr()),
-                s7::s7_undefined(sc),
-            );
-        }
-        (environment.value, environment.location)
-    }
-}
-
-pub(crate) unsafe fn serialization_error_copy(
-    sc: *mut s7::s7_scheme,
-    error_args: s7::s7_pointer,
-) -> Option<(s7::s7_pointer, s7::s7_pointer)> {
-    unsafe {
-        let copied = sync_let_copy(sc, error_args, &mut HashSet::new(), None).ok()?;
-        if !s7::s7_is_proper_list(sc, copied.value) || s7::s7_list_length(sc, copied.value) != 2 {
-            sync_let_unprotect(sc, copied);
-            return None;
-        }
-        let error_type = s7::s7_gc_protect_via_stack(sc, s7::s7_car(copied.value));
-        let error_info = s7::s7_gc_protect_via_stack(sc, s7::s7_cadr(copied.value));
-        sync_let_unprotect(sc, copied);
-        Some((error_type, error_info))
-    }
 }

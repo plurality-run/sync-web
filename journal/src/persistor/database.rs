@@ -1,4 +1,5 @@
 use super::*;
+use rocksdb::WriteOptions;
 
 #[cfg(not(feature = "wasm-kernel"))]
 pub struct DatabasePersistor {
@@ -273,6 +274,131 @@ impl DatabasePersistor {
 
         Ok(())
     }
+
+    fn update_record_locked(
+        &self,
+        db: &DB,
+        handle: Word,
+        old: Option<Word>,
+        new: Option<Word>,
+        source: Option<&dyn Persistor>,
+    ) -> Result<(), PersistorAccessError> {
+        let mut plan = MergePlan::new();
+        if let Some(new) = new {
+            if let Some(source) = source {
+                self.merge_collect(db, source, new, &mut plan, &mut HashSet::new())?;
+            }
+            plan.delta_add(new, 1);
+        }
+        if let Some(old) = old {
+            self.release_plan(db, old, &mut plan)?;
+        }
+
+        let branches = db
+            .cf_handle("branches")
+            .expect("Failed to get branches handle");
+        let leaves = db.cf_handle("leaves").expect("Failed to get leaves handle");
+        let stumps = db.cf_handle("stumps").expect("Failed to get stumps handle");
+        let references = db
+            .cf_handle("references")
+            .expect("Failed to get references handle");
+
+        let mut batch = WriteBatch::default();
+
+        for (node, content) in plan.leaves.iter() {
+            batch.put_cf(leaves, node, content);
+        }
+
+        for (node, digest) in plan.stumps.iter() {
+            batch.put_cf(stumps, node, digest);
+        }
+
+        for (node, (left, right, digest)) in plan.branches.iter() {
+            batch.put_cf(branches, node, branch_encoding(*digest, *left, *right));
+        }
+
+        for (node, delta) in plan.deltas.iter() {
+            let base = self.base_refcount(db, *node)?;
+            let next = base + delta;
+            if next > 0 {
+                batch.put_cf(references, node, (next as usize).to_ne_bytes());
+            } else {
+                batch.delete_cf(references, node);
+            }
+        }
+
+        for node in plan.deletes.iter() {
+            if plan.branches.contains_key(node)
+                || db
+                    .get_cf(branches, node)
+                    .expect("Failed to get branch")
+                    .is_some()
+            {
+                batch.delete_cf(branches, node);
+            } else if plan.leaves.contains_key(node)
+                || db
+                    .get_cf(leaves, node)
+                    .expect("Failed to get leaf")
+                    .is_some()
+            {
+                batch.delete_cf(leaves, node);
+            } else if plan.stumps.contains_key(node)
+                || db
+                    .get_cf(stumps, node)
+                    .expect("Failed to get stump")
+                    .is_some()
+            {
+                batch.delete_cf(stumps, node);
+            }
+        }
+
+        let roots = db.cf_handle("roots").expect("Missing roots column family");
+        if let Some(new) = new {
+            let mut marked = [0; SIZE + 1];
+            marked[..SIZE].copy_from_slice(&new);
+            marked[SIZE] = 1;
+            batch.put_cf(roots, handle, marked);
+        } else {
+            batch.delete_cf(roots, handle);
+        }
+        // Acknowledged roots may already be retained by peers after host failure.
+        let mut options = WriteOptions::default();
+        options.set_sync(true);
+        db.write_opt(batch, &options)
+            .expect("Failed to apply durable root merge batch");
+        Ok(())
+    }
+
+    fn release_temporary(&self, handle: Word) -> Result<(), PersistorAccessError> {
+        let db = self.db.write().expect("Failed to acquire db lock");
+        let roots = db.cf_handle("roots").expect("Missing roots column family");
+        match db.get_cf(roots, handle) {
+            Ok(Some(marked)) if marked[SIZE] == 0 => {
+                let root = marked[..SIZE].try_into().expect("Invalid root size");
+                db.delete_cf(roots, handle).expect("Failed to delete root");
+                self.reference_decrement(&db, root);
+                Ok(())
+            }
+            Ok(_) => Err(PersistorAccessError(format!("Handle {handle:?} not found"))),
+            Err(e) => Err(PersistorAccessError(e.to_string())),
+        }
+    }
+
+    fn temp_root_locked(&self, db: &DB, root: Word) -> Result<Word, PersistorAccessError> {
+        let roots = db.cf_handle("roots").expect("Missing roots column family");
+        let mut marked = [0; SIZE + 1];
+        marked[..SIZE].copy_from_slice(&root);
+        let handle: Word = rand::random();
+        match db.get_cf(roots, handle) {
+            Ok(Some(_)) => Err(PersistorAccessError(format!("Handle {handle:?} already exists"))),
+            Ok(None) => {
+                self.reference_increment(db, root);
+                db.put_cf(roots, handle, marked).expect("Failed to put root in db");
+                Ok(handle)
+            }
+            Err(e) => Err(PersistorAccessError(e.to_string())),
+        }
+    }
 }
 
 #[cfg(not(feature = "wasm-kernel"))]
@@ -300,57 +426,6 @@ impl Persistor for DatabasePersistor {
         handles
     }
 
-    fn root_new(&self, handle: Word, root: Word) -> Result<Word, PersistorAccessError> {
-        let mut root_marked = [0 as u8; SIZE + 1];
-        root_marked[..SIZE].copy_from_slice(&root);
-        root_marked[SIZE] = true as u8;
-
-        let db = self.db.write().expect("Failed to acquire db lock");
-        let roots = db
-            .cf_handle("roots")
-            .expect("Failed to get roots column family");
-        match db.get_cf(roots, handle) {
-            Ok(Some(_)) => Err(PersistorAccessError(format!(
-                "Handle {:?} already exists",
-                handle
-            ))),
-            Ok(None) => {
-                self.reference_increment(&db, root);
-                db.put_cf(roots, handle, root_marked)
-                    .expect("Failed to put root in db");
-                Ok(handle)
-            }
-            Err(e) => Err(PersistorAccessError(format!("{}", e))),
-        }
-    }
-
-    fn root_temp(&self, root: Word) -> Result<Word, PersistorAccessError> {
-        let db = self.db.write().expect("Failed to acquire db lock");
-        let roots = db
-            .cf_handle("roots")
-            .expect("Failed to get roots column family");
-        let mut root_marked = [0 as u8; SIZE + 1];
-        root_marked[..SIZE].copy_from_slice(&root);
-        root_marked[SIZE] = false as u8;
-
-        let mut handle_: Word = [0 as u8; 32];
-        rand::thread_rng().fill_bytes(&mut handle_);
-
-        match db.get_cf(roots, handle_) {
-            Ok(Some(_)) => Err(PersistorAccessError(format!(
-                "Handle {:?} already exists",
-                handle_
-            ))),
-            Ok(None) => {
-                self.reference_increment(&db, root);
-                db.put_cf(roots, handle_, root_marked)
-                    .expect("Failed to put root in db");
-                Ok(handle_)
-            }
-            Err(e) => Err(PersistorAccessError(format!("{}", e))),
-        }
-    }
-
     fn root_get(&self, handle: Word) -> Result<Word, PersistorAccessError> {
         let db = self.db.read().expect("Failed to acquire db lock");
         let roots = db.cf_handle("roots").expect("Failed to get roots handle");
@@ -358,127 +433,6 @@ impl Persistor for DatabasePersistor {
             Ok(Some(root_marked)) => Ok(((*root_marked)[..SIZE])
                 .try_into()
                 .expect("Invalid root size")),
-            Ok(None) => Err(PersistorAccessError(format!(
-                "Handle {:?} not found",
-                handle
-            ))),
-            Err(e) => Err(PersistorAccessError(format!("{}", e))),
-        }
-    }
-
-    fn root_set(
-        &self,
-        handle: Word,
-        old: Word,
-        new: Word,
-        source: &dyn Persistor,
-    ) -> Result<Word, PersistorAccessError> {
-        let db = self.db.write().expect("Failed to acquire db lock");
-        let roots = db.cf_handle("roots").expect("Failed to get roots handle");
-        match db.get_cf(roots, handle) {
-            Ok(Some(root_marked)) => match root_marked[SIZE] != false as u8 {
-                true => match root_marked[..SIZE] == old.to_vec() {
-                    true => {
-                        let mut plan = MergePlan::new();
-                        let mut seen = HashSet::new();
-                        self.merge_collect(&db, source, new, &mut plan, &mut seen)?;
-                        plan.delta_add(new, 1);
-                        self.release_plan(&db, old, &mut plan)?;
-
-                        let mut new_marked = [0 as u8; SIZE + 1];
-                        new_marked[..SIZE].copy_from_slice(&new);
-                        new_marked[SIZE] = true as u8;
-
-                        let branches = db
-                            .cf_handle("branches")
-                            .expect("Failed to get branches handle");
-                        let leaves = db.cf_handle("leaves").expect("Failed to get leaves handle");
-                        let stumps = db.cf_handle("stumps").expect("Failed to get stumps handle");
-                        let references = db
-                            .cf_handle("references")
-                            .expect("Failed to get references handle");
-
-                        let mut batch = WriteBatch::default();
-
-                        for (node, content) in plan.leaves.iter() {
-                            batch.put_cf(leaves, node, content);
-                        }
-
-                        for (node, digest) in plan.stumps.iter() {
-                            batch.put_cf(stumps, node, digest);
-                        }
-
-                        for (node, (left, right, digest)) in plan.branches.iter() {
-                            batch.put_cf(branches, node, branch_encoding(*digest, *left, *right));
-                        }
-
-                        for (node, delta) in plan.deltas.iter() {
-                            let base = self.base_refcount(&db, *node)?;
-                            let next = base + delta;
-                            if next > 0 {
-                                batch.put_cf(references, node, (next as usize).to_ne_bytes());
-                            } else {
-                                batch.delete_cf(references, node);
-                            }
-                        }
-
-                        for node in plan.deletes.iter() {
-                            if plan.branches.contains_key(node)
-                                || db
-                                    .get_cf(branches, node)
-                                    .expect("Failed to get branch")
-                                    .is_some()
-                            {
-                                batch.delete_cf(branches, node);
-                            } else if plan.leaves.contains_key(node)
-                                || db
-                                    .get_cf(leaves, node)
-                                    .expect("Failed to get leaf")
-                                    .is_some()
-                            {
-                                batch.delete_cf(leaves, node);
-                            } else if plan.stumps.contains_key(node)
-                                || db
-                                    .get_cf(stumps, node)
-                                    .expect("Failed to get stump")
-                                    .is_some()
-                            {
-                                batch.delete_cf(stumps, node);
-                            }
-                        }
-
-                        batch.put_cf(roots, handle, new_marked);
-                        db.write(batch).expect("Failed to apply root merge batch");
-                        Ok(handle)
-                    }
-                    false => Err(PersistorAccessError(format!(
-                        "Handle {:?} changed since compare",
-                        handle
-                    ))),
-                },
-                false => Err(PersistorAccessError(format!(
-                    "Handle {:?} is temporary",
-                    handle
-                ))),
-            },
-            Ok(None) => Err(PersistorAccessError(format!(
-                "Handle {:?} not found",
-                handle
-            ))),
-            Err(e) => Err(PersistorAccessError(format!("{}", e))),
-        }
-    }
-
-    fn root_delete(&self, handle: Word) -> Result<(), PersistorAccessError> {
-        let db = self.db.write().expect("Failed to acquire db lock");
-        let roots = db.cf_handle("roots").expect("Failed to get roots handle");
-        match db.get_cf(roots, handle) {
-            Ok(Some(root_marked)) => {
-                let root: Word = root_marked[..SIZE].try_into().expect("Invalid root size");
-                db.delete_cf(roots, handle).expect("Failed to delete root");
-                self.reference_decrement(&db, root);
-                Ok(())
-            }
             Ok(None) => Err(PersistorAccessError(format!(
                 "Handle {:?} not found",
                 handle
@@ -586,6 +540,53 @@ impl Persistor for DatabasePersistor {
                 stump
             ))),
             Err(e) => Err(PersistorAccessError(format!("{}", e))),
+        }
+    }
+}
+
+#[cfg(not(feature = "wasm-kernel"))]
+impl HostRoots for DatabasePersistor {
+    fn root_set(
+        &self,
+        handle: Word,
+        new: Option<Word>,
+        expected: RootExpectation,
+        source: Option<&dyn Persistor>,
+    ) -> Result<bool, PersistorAccessError> {
+        let db = self.db.write().expect("Failed to acquire db lock");
+        let roots = db.cf_handle("roots").expect("Missing roots column family");
+        let old = match db.get_cf(roots, handle) {
+            Ok(Some(marked)) if marked[SIZE] != 0 => {
+                Some(marked[..SIZE].try_into().expect("Invalid root size"))
+            }
+            Ok(Some(_)) => return Err(PersistorAccessError(format!("Handle {handle:?} is temporary"))),
+            Ok(None) => None,
+            Err(e) => return Err(PersistorAccessError(e.to_string())),
+        };
+        if !expected.matches(old) {
+            return Ok(false);
+        }
+        if new != old {
+            self.update_record_locked(&db, handle, old, new, source)?;
+        }
+        Ok(true)
+    }
+
+    fn root_unpin(&self, handle: Word) -> Result<(), PersistorAccessError> {
+        self.release_temporary(handle)
+    }
+
+    fn root_pin(&self, handle: Word) -> Result<Option<(Word, RootPin<'_>)>, PersistorAccessError> {
+        let db = self.db.write().expect("Failed to acquire db lock");
+        let roots = db.cf_handle("roots").expect("Missing roots column family");
+        match db.get_cf(roots, handle) {
+            Ok(Some(marked)) if marked[SIZE] != 0 => {
+                let root = marked[..SIZE].try_into().expect("Invalid root size");
+                let pin = self.temp_root_locked(&db, root)?;
+                Ok(Some((root, RootPin { storage: self, handle: pin })))
+            }
+            Ok(_) => Ok(None),
+            Err(e) => Err(PersistorAccessError(e.to_string())),
         }
     }
 }

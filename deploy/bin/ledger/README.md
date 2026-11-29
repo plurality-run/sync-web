@@ -6,7 +6,7 @@ Build from the journal crate:
 
 ```sh
 cd journal
-cargo build --bin ledger --release
+cargo build --features embedded-ledger --bin ledger --release
 ```
 
 Basic use:

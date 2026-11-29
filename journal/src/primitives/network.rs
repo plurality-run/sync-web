@@ -1,3 +1,4 @@
+use super::slice::trace_active;
 #[cfg(feature = "wasm-kernel")]
 use super::host::*;
 use crate::*;
@@ -6,6 +7,9 @@ use crate::*;
 pub(crate) fn primitive_s7_sync_http() -> Primitive {
     unsafe extern "C" fn code(sc: *mut s7::s7_scheme, args: s7::s7_pointer) -> s7::s7_pointer {
         unsafe {
+            if trace_active(sc) {
+                return sync_error(sc, "External operations are not allowed in sync-slice");
+            }
             mark_external_called(sc);
 
             let vec2s7 = |vector: Vec<u8>| {
@@ -111,6 +115,9 @@ pub(crate) fn primitive_s7_sync_http() -> Primitive {
 pub(crate) fn primitive_s7_sync_remote() -> Primitive {
     unsafe extern "C" fn code(sc: *mut s7::s7_scheme, args: s7::s7_pointer) -> s7::s7_pointer {
         unsafe {
+            if trace_active(sc) {
+                return sync_error(sc, "External operations are not allowed in sync-slice");
+            }
             mark_external_called(sc);
 
             let vec2s7 = |mut vector: Vec<u8>| {

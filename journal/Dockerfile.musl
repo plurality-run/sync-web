@@ -56,7 +56,7 @@ RUN test "$SOURCE_COMMIT" != unknown && \
     scripts/check-clang-static-toolchain.sh > /tmp/clang-static-toolchain.txt && \
     scripts/check-clang-feature-graph.sh musl > /tmp/clang-feature-tree.txt && \
     rustc -Vv > /tmp/rustc.txt && cargo -Vv > /tmp/cargo.txt && apk info -vv > /tmp/builder-packages.txt && \
-    cargo build --release --locked --features wasmer-evaluator --bin journal-sdk --bin ledger && \
+    cargo build --release --locked --features embedded-ledger --bin journal-sdk --bin ledger && \
     RUST_TEST_THREADS=1 cargo test --release --locked --features wasmer-evaluator && \
     cp target/release/journal-sdk /tmp/journal-sdk && \
     cp target/release/ledger /tmp/ledger && \

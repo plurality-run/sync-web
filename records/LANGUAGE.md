@@ -1,7 +1,7 @@
 # Records Language
 
-- Scope: object language used by active code in `records/lisp`.
-- Audience: class authors working at the `standard.scm` object layer.
+- Scope: record language used by active code in `records/lisp`.
+- Audience: class authors working at the `standard.scm` record layer.
 
 ## Context
 
@@ -19,18 +19,18 @@
 - Stubs represent unknown data, not empty data.
 - Record code is normally installed beneath a root object.
 - The root object stores class definitions, object instances, and runtime configuration by path.
-- `interface.scm` is the active deployment entry point that installs and wires root, standard, tree, chain, and ledger code for the current stack.
+- `control.scm` installs fresh Records, wiring the root, standard, map, linear chain, Ledger, Operation, Federation, routes, and authorization. The legacy Interface and Tree are archived; packaged launchers are a separate integration concern.
 - Root paths are invocation context for object code, not the object model itself.
 - Object classes should not assume a particular root path unless that path is part of their documented contract.
 
 ### Network Operations
 
-- Network-facing operations are coordinated by `interface.scm`, not by ordinary object methods.
+- Control mediates network-facing requests; Federation selects and verifies peer evidence, while Control supplies transport.
 - `sync-remote` and related journal/network primitives should be used to prepare remote data before durable mutation begins.
 - Object mutation methods should accept already-fetched remote data as arguments.
 - Do not fetch external data while mutating durable object state.
 - This separation keeps standard object methods inside the deterministic method-dispatch protocol and avoids mixing remote side effects with state updates.
-- Bridge operations follow this pattern: interface code fetches `info`, `synchronize`, or `trace` data from a peer, then ledger methods apply the prepared payload.
+- Bridge operations follow this pattern: Control and Federation acquire and verify peer head evidence before entering the local Ledger update.
 
 ### Execution Flow
 
@@ -51,27 +51,23 @@
 - `(*state* *periodic*)` is the one reserved periodic-program path. Only Root or a configured local Interface administrator may write/delete it; Authorization rules cannot grant that write.
 - When a non-mutating outer Interface step completes a blocking Ledger commit that created a new index, it launches the current periodic program exactly once through detached `run!`, passing that zero-based index. Unchanged steps and internal step continuations never launch it. Launches from different indexes may overlap and complete out of order; no coalescing or single-flight semantics are implied. Dispatch is not a durable outbox: process failure after commit but before detached launch can lose that launch.
 - Object classes should expose ordinary methods and avoid depending on a particular external call shape.
-- `(sync-eval object-node)` creates a live callable object from stored node state.
-- Mutating a live object changes that live object's current state, but it does not automatically update parent objects or root storage.
-- Interface and ledger code must persist mutated objects explicitly by storing their returned `(object)` node back into the containing object or root path.
+- `(sync-eval record)` loads a record and returns a callable dispatcher.
+- Mutating through a dispatcher changes its current record, not the original immutable node, its parent, or root storage.
+- Interface and Ledger persist changes explicitly by storing the record returned by `(dispatch)` back into the containing record or root path.
 - When a workflow combines remote data and mutation, fetch or compute the remote data first, then call mutation methods with that data, then persist the mutated object node.
 
-## Objects
+## Records and Dispatchers
 
 ### Core Definition
 
-- The core portable unit of data in the Synchronic Web is a self-describing structure called an object.
-- Objects are representable as a sync node that contains executable code on the left and durable state on the right.
-- `(sync-eval object-node)` returns the callable object.
-- Calling that object with no argument returns its current node representation.
-- Objects may also accept arguments, but argument behavior is object-specific.
-- The no-argument call is the only portable behavior code should assume when invoking an arbitrary object without a documented protocol.
-- Do not assume arbitrary objects were created by the current `standard.scm`.
-- Object-specific functionality is defined by the object's own logic and any documented public protocol it implements.
+- A record is an immutable sync node with a loader on the left and durable state on the right.
+- `(sync-eval record)` runs the loader and returns a dispatcher, a procedure.
+- Calling the dispatcher with no arguments returns its current record.
+- A dispatcher may accept arguments. Beyond the no-argument call, use only the documented protocol for that record; do not assume it was constructed by the current `standard.scm`.
 
 ### Standard Shape
 
-- `standard.scm` turns a class form into an object node.
+- `standard.scm` turns a class form into a record.
 - Classes are written as `(define-class (...))` forms.
 - Methods are written as `(define-method (...))` forms.
 - A class body may contain method definitions and optional doc strings; other top-level forms are not accepted by `standard.scm` class construction.
@@ -86,8 +82,8 @@
 - Shared Tree, Chain, Standard traversal, and custom behavior must run inside a coarse `sync-let` boundary. Nested calls then remain in the same boundary.
 - `sync-let` freshly parses its body, exposes only the shared capability manifest through a fresh child of a closed request-local template, copies inert inputs/results, and rejects procedures or environments crossing the boundary. Its active-boundary and dynamic-evaluation machinery is internal and has no Scheme-visible helper primitive.
 - Time, random data, remote responses, and other external inputs should be prepared outside object mutation methods and passed as explicit arguments.
-- `self` inside a method is the callable object itself.
-- `(self)` returns the current object node.
+- `self` inside a method is the dispatcher.
+- `(self)` returns the current record.
 - `(self path)` reads internal state at `path`.
 - `(set! (self path) value)` updates internal durable state at `path`.
 - Public object composition should use documented public methods.
@@ -98,17 +94,17 @@
 
 ### Standard Usage
 
-- `((standard 'make) class)` creates an uninitialized object shell.
-- `((standard 'init) class . args)` creates an object shell and calls `*init*` when present.
-- Use `(sync-eval object-node)` to obtain the object's raw live closure only where the caller already owns the execution boundary.
+- `((standard 'make) class)` returns an uninitialized record. Loading it with `sync-eval` yields a dispatcher without running `*init*`.
+- `((standard 'init) class [arguments])` returns the constructed record. `arguments` defaults to `()`; its elements are passed in order to `*init*` when present. The initializer's return value is ignored, and errors propagate.
+- `(dispatch '*methods*)` returns the class's declared methods in source order. Each entry is `(name descriptor ...)`, with `(required name)`, `(optional name)`, and `(rest name)` descriptors in parameter order. It omits the receiver, default expressions, and built-in selectors.
+- Load a record directly with `sync-eval` only where the caller already owns the execution boundary.
 - Trusted Interface orchestration wraps only code-digest-matched Standard, Authorization, and Ledger nodes with Standard's internal local runtime. This does not change the stored node.
 - Local wrappers retain the ordinary object/state protocol and roll back method state on errors. Methods designated as shared enter `sync-let` and return only copied inert values or sync nodes.
 - Transferred and custom child objects are never promoted to the host-local runtime; they execute through shared Standard operations inside `sync-let`.
-- Invoke a method by first dispatching on its symbol: `((object 'method) arg ...)`.
-- A live object and the node that produced it can diverge after mutation.
-- Persist `(object)` when the mutated object state should survive outside the current call.
-- If a method mutates a child object, store the child's `(child)` node back into the
-  parent object when persistence is intended.
+- Invoke a method by first dispatching on its symbol: `((dispatch 'method) arg ...)`.
+- The current record returned by `(dispatch)` can differ from the original record after mutation.
+- Persist that current record when the new state should survive outside the current call.
+- If a method mutates through a child dispatcher, store its current record in the parent when persistence is intended.
 - `(self path)` is state access, not method dispatch.
 - `(self 'method)` is method dispatch, not state access.
 - Symbols and lists have different dispatch meanings when passed to an object.
@@ -133,20 +129,34 @@
 
 ### Standard Operations
 
-- `standard.scm` provides shared operations for composing object methods across nested objects.
-  - `deep-get` composes through object `get` methods and must not continue traversal through non-object values.
-  - `deep-set!` composes through object `get` and `set!` methods.
-  - `deep-slice!` composes through object `get`, `slice!`, and `set!` methods.
-  - `deep-prune!` composes through object `get`, `prune!`, and `set!` methods.
-  - `deep-copy!` is `deep-get` followed by `deep-set!`.
-  - `deep-call` evaluates a callback against an object at a path without rebuilding parent state.
-  - `deep-call!` evaluates its callback once and returns the proper list `(result successor-node)`, where the successor is the rebuilt root of the complete object argument.
-  - `deep-merge!` merges sync-node structures only when digests match.
-  - `serialize` runs an optional traversal query in the masked shared-code environment; Journal primitive tracing and Rust structural encoding emit the compact `c`/`s`/`p` proof format.
-  - `deserialize` reconstructs that format structurally without evaluating serialized input.
-- Classes that participate in deep operations should implement the relevant public
-  methods with compatible semantics.
+- `serialize` uses `sync-slice` to run an optional traversal query once in the masked shared-code environment. Standard encodes the selected node, or the existing material when no query is supplied, in the compact `c`/`s`/`p` proof format.
+- `deserialize` validates every definition and reconstructs the proof without evaluating serialized input.
+- The standalone Standard no longer provides generic `deep-*` helpers or `*api*`. Downstream callers of those surfaces have not been updated in this change.
 - Digest-preserving operations must verify that the digest is unchanged before replacing proof or stub state.
+
+### Standalone Map
+
+- Map stores sync nodes at two byte-vector coordinates: namespace and key. `get` returns the bound node or stub, `#t` for proven absence, or `#f` for unavailable lookup evidence.
+- `set!` creates the namespace on its first binding; `delete!` removes the namespace when its last binding is deleted. Partial edits must produce the same commitment as the corresponding full Map edit or fail without changing the record.
+- `prune!` takes a namespace and key and cuts only the bound node. Its commitment and both names remain; an inventory that was complete stays complete.
+- `keys` lists visible names without an order guarantee. `keys-complete?` reports whether that inventory is complete. With no argument both describe namespaces; with a namespace both describe its keys.
+
+### Chain Counts
+
+- Linear and Log Chain encode the entry count with `expression->byte-vector` and decode it with `byte-vector->expression`. A `previous` record encodes the count of its prefix (`index + 1`) in the same format.
+
+### Standalone Routes
+
+- `route principal` returns the bare ordered endpoint list. Supplying `steps` returns a local-first indexed route, filling omitted trailing coordinates with `-1`. `principal route` returns a symbol for a bare route, or `(principal steps)` for an indexed route, trimming only trailing `-1` coordinates. Unbound lookups return `#f`.
+- `principals`, `routes`, and `principal-routes` return unordered inventories with no positional correspondence. The last returns exact `(principal route)` pairs.
+- `add!` requires both sides to be unbound. `remove!` succeeds for an exact pair or when both sides are unbound. `reroute!` requires an existing principal; repeating the same route succeeds without a change. Conflicts raise an error without changing either lookup. Endpoint strings are stored and compared as supplied, and query components are rejected.
+
+### Standalone Authorization
+
+- `authorizations` returns unordered `(principal rules)` groups with nonempty rulesets, including unrouted symbol principals. With a principal it returns that principal's rules or `()`.
+- `authorize! principal rule` adds idempotently. `deauthorize! principal rule` removes the exact rule and succeeds unchanged when absent.
+- `authorized? principal operation` requires one complete current matching rule. Both forms identify `call!` or `recall`, `:resource`, and `:method`. `:arguments` contains supplied `(name value)` pairs. Omission means `()`; a rule's `...` allows any valid arguments, and trailing `...` allows additional arguments after all named requirements match literally.
+- Recall rules additionally specify `:route`, `:steps`, and `:state`. The resolved operation supplies the exact historical `:route`, absolute `:steps` and `:state`, and trusted `:heads` (local-first, one per step) and `:state-head` from its selected historical view. A bound is an integer or inclusive pair; `-1` means the corresponding head. Missing context denies. The record does not resolve routes, authenticate callers, or fetch history.
 
 ## Development
 
@@ -228,7 +238,8 @@
   ```
 
 - Active classes are the best reference points for different parts of the object layer.
-- `tree.scm`: best example for path-oriented storage. It shows key encoding, value tagging, sentinels, directory validation, and the `get`/`set!`/`slice!`/`prune!`/`merge!` method family expected by deep operations.
+- `lisp/map.scm`: current example of namespaced key storage, including lookup, updates, and pruning.
+- `lisp/archive/tree.scm`: historical reference for path-oriented Tree operations, not a live class or test dependency.
 - `linear-chain.scm`: simplest chain example. It is useful for understanding the chain protocol (`size`, `index`, `get`, `previous`, `digest`, `push!`, `slice!`, `prune!`) without the complexity of the log-structured implementation.
 - `log-chain.scm`: production-oriented chain example. It implements the same public chain protocol as `linear-chain.scm`, but uses a log-structured layout for more compact history/proof behavior.
 - `ledger.scm`: example of object composition and journal-level semantics. It wires together `standard`, tree, and chain objects; manages staged state, permanent history, temporary retention windows, pinning, signatures, bridge state, and prepared remote synchronization payloads. It also demonstrates fixed internal field paths through `~field!`, so treat layout changes as migration-sensitive.

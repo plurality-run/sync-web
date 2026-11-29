@@ -85,6 +85,7 @@ pub(super) struct State {
     pub(super) record: Word,
     pub(super) scenario: Option<ScenarioContext>,
     pub(super) isolated_persistor: Option<MemoryPersistor>,
+    pub(super) record_pins: Vec<RootPin<'static>>,
     pub(super) capability_cache: HashMap<Vec<u8>, Vec<u8>>,
     pub(super) capability_pending: HashMap<Vec<u8>, Vec<u8>>,
     pub(super) persist_response: Option<PendingResponse>,
@@ -199,18 +200,24 @@ fn persist_with(
             .into_iter()
             .flatten()
             .collect()),
-        2 if request.len() == SIZE * 2 => persistor
-            .root_new(word(&request[..SIZE])?, word(&request[SIZE..])?)
-            .map(Vec::from)
-            .map_err(|_| "root-new".into()),
+        2 if request.len() == SIZE * 2 => {
+            let handle = word(&request[..SIZE])?;
+            let root = word(&request[SIZE..])?;
+            match persistor.root_set(handle, Some(root), RootExpectation::Exact(None), None) {
+                Ok(true) => Ok(Vec::from(handle)),
+                _ => Err("root-new".into()),
+            }
+        }
         3 if request.len() == SIZE => persistor
             .root_get(word(request)?)
             .map(Vec::from)
             .map_err(|_| "root-get".into()),
-        4 if request.len() == SIZE => persistor
-            .root_delete(word(request)?)
-            .map(|_| Vec::new())
-            .map_err(|_| "root-delete".into()),
+        4 if request.len() == SIZE => match persistor.root_set(
+            word(request)?, None, RootExpectation::Present, None,
+        ) {
+            Ok(true) => Ok(Vec::new()),
+            _ => Err("root-delete".into()),
+        },
         5 if request.len() == SIZE * 3 => persistor
             .branch_set(
                 word(&request[..SIZE])?,
@@ -323,6 +330,51 @@ fn materialize_capability(operation: i32, result: &[u8]) -> Result<Vec<u8>, Stri
     Ok(materialized)
 }
 
+fn observe_record(record: Word, pins: &mut Vec<RootPin<'static>>) -> Result<Word, String> {
+    match PERSISTOR.root_pin(record).map_err(|error| error.0)? {
+        Some((node, pin)) => {
+            pins.push(pin);
+            Ok(node)
+        }
+        None => Ok(NULL),
+    }
+}
+
+fn update_record(request: &[u8]) -> Result<bool, String> {
+    // Expectation tag, ID, replacement (NULL deletes), optional expected node, graph.
+    let [header, graph @ ..] = request else {
+        return Err("missing record update".into());
+    };
+    let expected_len = match header {
+        0 | 1 => 0,
+        2 => SIZE,
+        _ => return Err("invalid record expectation".into()),
+    };
+    if graph.len() < 2 * SIZE + expected_len {
+        return Err("truncated record update".into());
+    }
+    let record: Word = graph[..SIZE].try_into().unwrap();
+    let replacement: Word = graph[SIZE..2 * SIZE].try_into().unwrap();
+    let expected = match header {
+        0 => None,
+        1 => Some(None),
+        _ => {
+            let node: Word = graph[2 * SIZE..3 * SIZE].try_into().unwrap();
+            if node == NULL {
+                return Err("invalid expected node".into());
+            }
+            Some(Some(node))
+        }
+    };
+    if record == NULL && replacement == NULL {
+        return Err("cannot delete the root record".into());
+    }
+    let graph = decode_graph(&graph[2 * SIZE + expected_len..])?;
+    PERSISTOR
+        .root_set(record, (replacement != NULL).then_some(replacement), expected.map_or(RootExpectation::Any, RootExpectation::Exact), Some(&graph))
+        .map_err(|error| error.0)
+}
+
 pub(super) fn capability(
     operation: i32,
     request: &[u8],
@@ -342,29 +394,6 @@ pub(super) fn capability(
         Ok(quoted)
     };
     match operation {
-        1 if request.len() == SIZE => {
-            let record: Word = request.try_into().unwrap();
-            let leaf = PERSISTOR
-                .leaf_set(crate::GENESIS_STR.as_bytes().to_vec())
-                .map_err(|_| "create leaf")?;
-            let root = PERSISTOR
-                .branch_set(leaf, crate::NULL, crate::NULL)
-                .map_err(|_| "create branch")?;
-            PERSISTOR
-                .root_new(record, root)
-                .map(|_| b"#t".to_vec())
-                .map_err(|_| "record ID is already in use".into())
-        }
-        2 if request.len() == SIZE => {
-            let record: Word = request.try_into().unwrap();
-            if record == crate::NULL {
-                return Err("cannot delete the root record".into());
-            }
-            PERSISTOR
-                .root_delete(record)
-                .map(|_| b"#t".to_vec())
-                .map_err(|_| "record ID does not exist".into())
-        }
         3 if request.is_empty() => {
             let mut response = String::from("(quote (");
             for word in root_list_bounded(CAPABILITY_BODY_LIMIT / SIZE)
@@ -541,6 +570,14 @@ pub(super) fn capability(
                 state.capability_cache.insert(key, result);
             }
             Ok(b"#t".to_vec())
+        }
+        8 if request.len() == SIZE && state.isolated_persistor.is_none() => {
+            let record = request.try_into().expect("checked record ID length");
+            let node = observe_record(record, &mut state.record_pins)?;
+            materialize_capability(operation, &node)
+        }
+        9 if state.isolated_persistor.is_none() => {
+            Ok(if update_record(request)? { b"#t" } else { b"#f" }.to_vec())
         }
         _ => Err("invalid native capability request".into()),
     }

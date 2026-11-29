@@ -52,7 +52,7 @@ const STORAGE_FORMAT_FILE: &str = ".sync-node-format";
 const STORAGE_FORMAT: &[u8] = b"sync-node-v2\n";
 const MAX_TOTAL_WAL_SIZE: u64 = 536_870_912;
 pub(crate) const DEFAULT_MAX_LEAF_BYTES: usize = 64 * 1024 * 1024;
-const MIN_MAX_LEAF_BYTES: usize = 62;
+const MIN_MAX_LEAF_BYTES: usize = 1024;
 const PERSISTENT_COLUMN_FAMILIES: [&str; 5] =
     ["roots", "branches", "leaves", "stumps", "references"];
 
@@ -232,17 +232,7 @@ pub(crate) fn host_node_get(word: Word) -> Result<Vec<u8>, PersistorAccessError>
 
 pub trait Persistor {
     fn root_list(&self) -> Vec<Word>;
-    fn root_new(&self, handle: Word, root: Word) -> Result<Word, PersistorAccessError>;
-    fn root_temp(&self, root: Word) -> Result<Word, PersistorAccessError>;
     fn root_get(&self, handle: Word) -> Result<Word, PersistorAccessError>;
-    fn root_set(
-        &self,
-        handle: Word,
-        old: Word,
-        new: Word,
-        source: &dyn Persistor,
-    ) -> Result<Word, PersistorAccessError>;
-    fn root_delete(&self, handle: Word) -> Result<(), PersistorAccessError>;
     fn branch_set(
         &self,
         left: Word,
@@ -257,8 +247,63 @@ pub trait Persistor {
 }
 
 #[cfg(not(feature = "wasm-kernel"))]
+pub(crate) enum RootExpectation {
+    Any,
+    Present,
+    Exact(Option<Word>),
+}
+
+#[cfg(not(feature = "wasm-kernel"))]
+impl RootExpectation {
+    fn matches(&self, previous: Option<Word>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Present => previous.is_some(),
+            Self::Exact(expected) => *expected == previous,
+        }
+    }
+}
+
+#[cfg(not(feature = "wasm-kernel"))]
 #[allow(dead_code)]
-pub(crate) trait BoundedPersistor: Persistor {
+pub(crate) trait HostRoots: Persistor + Send + Sync {
+    /// No source binds an already stored node without importing a graph.
+    fn root_set(
+        &self,
+        handle: Word,
+        new: Option<Word>,
+        expected: RootExpectation,
+        source: Option<&dyn Persistor>,
+    ) -> Result<bool, PersistorAccessError>;
+    /// Returns the retained node and its temporary protection handle, under one lock.
+    fn root_pin(&self, handle: Word) -> Result<Option<(Word, RootPin<'_>)>, PersistorAccessError>;
+    fn root_unpin(&self, handle: Word) -> Result<(), PersistorAccessError>;
+}
+
+#[cfg(not(feature = "wasm-kernel"))]
+pub(crate) struct RootPin<'a> {
+    storage: &'a dyn HostRoots,
+    handle: Word,
+}
+
+#[cfg(not(feature = "wasm-kernel"))]
+impl RootPin<'_> {
+    #[cfg(test)]
+    pub(crate) fn handle(&self) -> Word {
+        self.handle
+    }
+}
+
+#[cfg(not(feature = "wasm-kernel"))]
+impl Drop for RootPin<'_> {
+    fn drop(&mut self) {
+        let _ = self.storage.root_unpin(self.handle);
+    }
+}
+
+#[cfg(not(feature = "wasm-kernel"))]
+#[allow(dead_code)]
+pub(crate) trait BoundedPersistor: HostRoots {
     fn root_list_bounded(&self, limit: usize) -> Result<Vec<Word>, PersistorAccessError>;
     fn leaf_get_bounded(&self, leaf: Word, limit: usize) -> Result<Vec<u8>, PersistorAccessError>;
 }
@@ -285,36 +330,8 @@ impl Persistor for HostPersistor {
             .collect()
     }
 
-    fn root_new(&self, handle: Word, root: Word) -> Result<Word, PersistorAccessError> {
-        let mut request = Vec::from(handle);
-        request.extend(root);
-        exact_word(&host_persist(2, &request, SIZE)?)
-    }
-
-    fn root_temp(&self, _root: Word) -> Result<Word, PersistorAccessError> {
-        Err(PersistorAccessError(
-            "temporary roots stay native".to_string(),
-        ))
-    }
-
     fn root_get(&self, handle: Word) -> Result<Word, PersistorAccessError> {
         exact_word(&host_persist(3, &handle, SIZE)?)
-    }
-
-    fn root_set(
-        &self,
-        _handle: Word,
-        _old: Word,
-        _new: Word,
-        _source: &dyn Persistor,
-    ) -> Result<Word, PersistorAccessError> {
-        Err(PersistorAccessError(
-            "durable commit stays native".to_string(),
-        ))
-    }
-
-    fn root_delete(&self, handle: Word) -> Result<(), PersistorAccessError> {
-        host_persist(4, &handle, 0).map(|_| ())
     }
 
     fn branch_set(

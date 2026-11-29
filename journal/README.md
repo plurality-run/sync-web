@@ -11,9 +11,11 @@ Please see the following two pages to install the build dependencies:
 
 # Run
 
-The recommended usage strategy for most users is the Docker-based compose stack in `deploy/compose/general/`.
+The recommended usage strategy for most users is the [Compose stack](../deploy/compose/general/).
 Reproducible Linux musl and glibc Wasmer image builds are documented in [IMAGES.md](IMAGES.md).
-The journal binary can also be run directly for development and testing:
+Before running the Journal locally or running tests that evaluate requests, follow the [Wasmer kernel build and configuration instructions](wasm-kernel/README.md) and load the generated `env.sh`. The matched AOT kernel is required; there is no native fallback.
+
+The Journal binary can then be run directly for development and testing:
 
 * As a low-optimization single step for development:
   * `$ cargo run`
@@ -45,8 +47,9 @@ Here are other auxiliary actions that may be useful in the course of development
 
 * Enumerate and display configuration options
   * `$ cargo run -- --help`
-* Run all unit and doc comment tests:
-  * `$ cargo test`
+* Run `cargo build --locked` and `cargo test --locked` from `journal/` for the default SDK, including its request-evaluator coverage. Evaluator tests use the verified AOT configured in the environment.
+* The downstream embedded Ledger is not part of the default SDK targets. Its explicit build is `cargo build --locked --features embedded-ledger --bin ledger`; its request-evaluator tests use `cargo test --locked --features embedded-ledger --test request_evaluator`. These downstream commands require the live launcher dependencies and are deferred while those paths are updated.
+* Run the [Records test lanes](../records/tests/README.md) separately: the driver's Rust tests check the runner, while the executable suite runs the Scheme cases in child processes. Successful child stderr is suppressed, so a passing suite log is not a per-child Wasmer attestation. Capture stderr from a focused evaluator test when you need its AOT identity.
 * Generate Rust documentation
   * `$ cargo doc --no-deps --open`
   
@@ -65,14 +68,13 @@ All source code and documentation is available in the [./external/s7](./external
 Other basic modifications include:
 
 - Build flags found in [./build.rs](./build.rs)
-- Blacklisted functions found in [./evaluator.rs](./evaluator.rs)
-- Additional convenience functions found in [./evaluator.rs](./evaluator.rs)
+- Built-in function filtering and registration in [`src/evaluator.rs`](src/evaluator.rs)
 
-The Scheme record modules (`root`, `standard`, `tree`, `log-chain`, `ledger`, `federation`, `authorization`, and `interface`) live in `records/lisp/` at the repo root.
+Fresh Records are installed by `records/lisp/control.scm`; see the [Records guide](../records/README.md). Tree and the legacy Interface are archived, not default SDK build inputs.
 
 Journal SDK 1.4 loads stored objects with exact one-argument `sync-eval`. Shared self-coded computation executes in fresh `sync-let` children cloned from a sealed request-local capability template; trusted host orchestration remains outside that boundary. Active-boundary and dynamic-evaluation helpers are internal rather than Scheme primitives. Staged `run!` orchestration belongs entirely to the Records Interface and is not a Journal primitive or `sync-let` capability. Journal SDK 1.4 does not expose or claim an execution meter or limit.
 
-### Optional Wasmer isolation
+### Required Wasmer evaluator
 
 Journal requests execute only through the bounded Wasmer evaluator and a provenance-bound, SHA-256-verified AOT kernel. Production builds require the default `wasmer-evaluator` feature and are qualified only for Linux x86_64; an unsupported target, missing feature, missing artifact, or invalid artifact fails closed rather than selecting the native host evaluator. Native s7 remains solely inside the Wasm kernel and narrowly explicit development-test internals. Build, configuration, isolation, test, and qualification details are in [`wasm-kernel/README.md`](wasm-kernel/README.md).
 
@@ -84,7 +86,7 @@ The following commands will be helpful in getting started:
 ## Synchronic Web State
 
 Synchronic Web Journals store all stateful information, which we call records, in the form of cryptographic binary trees.
-The SDK implements a set of functions in the [./lib.rs](./lib.rs) file for working with records.
+The SDK entry points in [`src/lib.rs`](src/lib.rs) dispatch requests to [`src/wasmer_runtime.rs`](src/wasmer_runtime.rs). The host pins the current record, the kernel loads and invokes its Scheme dispatcher, and the host validates the result and conditionally commits the successor through [`src/persistor.rs`](src/persistor.rs). The host retains the pins until the attempt finishes.
 These custom functions (and descriptions) are available in the root environment of the evaluator and are identifiable by their `sync-` prefix.
 Functionality includes:
 
@@ -92,16 +94,13 @@ Functionality includes:
 - Usage of Lisp-inspired constructs (cons, car, cdr, etc.) to build and traverse binary hash trees
 - Invocation of other records and generic endpoints
 
-There is only one structural constraint on the form of the record: for a record to be correctly handled by the SDK, the top-most left child must be a unicode bytes string encoding an s7 expression of the following form:
+A record's left child contains the UTF-8 Scheme expression for its loader. At request time the SDK calls `(sync-eval (sync-state))`, just as nested code loads a record with `sync-eval`. The loader receives the whole record and returns a dispatcher. The SDK passes the parsed `/interface` query to that dispatcher unchanged.
 
-`(lambda (*sync-state* query) (cons ... *sync-state*))`
+The dispatcher returns exactly `(list next-state result)`, where `next-state` is a sync node. A malformed return does not replace the current record. `result` is one element, even when it is a nested list, `#f`, or `()`.
 
-At request time, the journal supplies the current record root as the `*sync-state*` argument and also exposes `(sync-state)` as a primitive that returns the current session root as a `sync-node`.
-The `query` parameter is the expression provided through the `/interface` endpoint.
-The function returns a Scheme pair where the first item is the response to the `/interface` call and the second item is the new root node.
-For example, the default function is the following:
+The default genesis loader is:
 
-`(lambda (*sync-state* query) (cons (eval query) *sync-state*))`
+`(lambda (*sync-state*) (lambda (query) (let ((result (eval query))) (list *sync-state* result))))`
 
 This function simply evaluates any user query against the current state binding.
 From this highly generic and permissive functionality, it is possible to construct arbitrarily specific and controlled interfaces.

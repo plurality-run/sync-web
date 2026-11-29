@@ -2,24 +2,9 @@
 
   (eval assertions-src)
 
-  (define standard-class ((eval standard-src) 'class))
-  (define load-node (eval '(lambda (node) (sync-eval node))))
-  (define combine-node
-    (eval '(lambda (trusted node)
-             (sync-eval (sync-cons (sync-car trusted) (sync-cdr node))))))
-  (define (compile class)
-    (let ((method (caddr standard-class)))
-      ((eval `(lambda* ,(cddadr method) ,@(cddr method))) class)))
-  (define portable (load-node (compile standard-class)))
-  (define* (standard (operation #f))
-    (case operation
-      ((make) compile)
-      ((init) (lambda (class . args)
-                (let ((object (load-node (compile class))))
-                  (if (member '*init* (object '*api*))
-                      (apply (object '*init*) args))
-                  (object))))
-      (else (if operation (portable operation) (portable)))))
+  (define standard-module (eval standard-src))
+  (define (standard operation)
+    (lambda (class) (standard-module operation class)))
 
   (define (caught thunk)
     (catch #t thunk (lambda args (list 'error (car args)))))

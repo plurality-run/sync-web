@@ -1,0 +1,269 @@
+[[case]]
+name = "Deployment Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-deployment.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Basic Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-basic.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Resource Objects Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-resource-objects.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Call Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-call.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Periodic Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-periodic.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Federation Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-federation.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Network Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-network.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Sharing Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-sharing.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Standard Local Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-standard-local.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/archive/interface.scm",
+  "fixtures/standard-local/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/standard.scm",
+  "../lisp/authorization.scm",
+]
+
+[[case]]
+name = "History Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-history.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Truncate Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-truncate.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Prune Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-prune.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Retained Federation Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-retained-federation.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/archive/interface.scm",
+  "fixtures/standard-local/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/standard.scm",
+  "../lisp/authorization.scm",
+]
+
+[[case]]
+name = "Retained History Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-retained-history.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Endpoint Update Interface"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-endpoint-update.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]
+
+[[case]]
+name = "Endpoint Configuration Boundaries"
+kind = "interface"
+test = "interface/interface-harness.scm"
+arguments = [
+  "interface/test-endpoint-config.scm",
+  "../lisp/root.scm",
+  "../lisp/standard.scm",
+  "../lisp/log-chain.scm",
+  "../lisp/tree.scm",
+  "../lisp/ledger.scm",
+  "../lisp/archive/federation-legacy.scm",
+  "../lisp/authorization.scm",
+  "../lisp/archive/interface.scm",
+]

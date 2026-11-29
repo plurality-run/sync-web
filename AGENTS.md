@@ -40,9 +40,9 @@
 
 ## Security
 
-- Root secrets and private keys must never be stored in Journal state, Root objects, Ledger or Federation objects, sync-node graphs, history, proofs, or the Journal database.
-- The one explicit exception is the independently rotatable Interface bearer credential, which may be stored in private Root state so trusted periodic orchestration can reenter the ordinary Interface. Its verifier must remain different from the Root verifier at installation and through rotation in either direction. It must never enter Ledger or Federation objects, user state, history, proofs, traces, logs, or public configuration. Treat Journal backups as live Interface credentials and rotate after disclosure or untrusted restoration.
-- Other secret material may exist only outside the Journal persistence boundary, such as in operator-managed secret configuration or a request-transient host capability. A private field, unexported path, exclusion from proofs, or other obscurity does not create another exception: if the Journal can persist or reopen the value, it is prohibited secret storage.
+- Never persist the Root secret or Ledger signing key. The independently generated Federation request key is the only private signing key permitted in private Root state. Administrator rotation must not change Federation identity. The administrator may trigger Federation key rotation but must not supply or read private key material; publish the new public key in signed Ledger history before using it for outbound requests.
+- Fresh Control stores only the administrator verifier, not a recoverable bearer. The verifier must differ from the Root verifier at installation and rotation in either direction. The independent continuation secret is not an application setting or a hook/program capability and must never be sent in requests. Publication hooks do not dispatch with general administrator authority.
+- Keep private Root credentials out of Ledger and Federation objects, user state, published history, proofs, traces, logs, and public configuration. Treat backups containing private Root state as credential-bearing. Administrator rotation does not invalidate a disclosed continuation secret or Federation private key.
 
 ## Development
 

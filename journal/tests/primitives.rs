@@ -1,3 +1,5 @@
+mod common;
+use common::EVAL_RECORD;
 use hex;
 use journal_sdk::{JOURNAL, SIZE, Word};
 use rand::RngCore;
@@ -13,7 +15,7 @@ fn setup_record() -> (String, impl Fn(&str, &str)) {
 
     assert_eq!(
         JOURNAL.evaluate(
-            format!("(sync-create (hex-string->byte-vector \"{}\"))", record).as_str(),
+            format!("(sync-record! (hex-string->byte-vector \"{}\") {EVAL_RECORD} (sync-null))", record).as_str(),
         ),
         "#t",
         "Unable to set up new Journal record",
@@ -68,222 +70,6 @@ fn test_sync_node_structure_primitives() {
         "#t",
     );
 }
-
-#[test]
-fn test_sync_serialization_primitives() {
-    let (_record, assert) = setup_record();
-    assert(
-        "(let* ((root (sync-cons #u(1) #u(2)))\
-                (serialization (sync-serialize root #f))\
-                (copy (sync-deserialize (reverse serialization))))\
-           (and (equal? serialization \
-                        '((n-1 (p n-2 n-3))\
-                          (n-3 (c #u(2)))\
-                          (n-2 (c #u(1)))))\
-                (equal? (sync-digest root) (sync-digest copy))))",
-        "#t",
-    );
-    assert(
-        "(let* ((root (sync-cons #u(1) #u(2)))\
-                (serialization\
-                 (sync-serialize root '(lambda (node) (sync-car node))))\
-                (copy (sync-deserialize serialization)))\
-           (and (equal? serialization \
-                        `((n-1 (p n-2 n-3))\
-                          (n-3 (s ,(sync-digest (sync-cut #u(2)))))\
-                          (n-2 (c #u(1)))))\
-                (equal? (sync-digest root) (sync-digest copy))))",
-        "#t",
-    );
-    assert(
-        "(catch #t\
-           (lambda () (sync-deserialize '((n-1 (p missing n-0)))) #f)\
-           (lambda args (eq? (car args) 'serialization-error)))",
-        "#t",
-    );
-    assert(
-        "(catch #t\
-           (lambda () (sync-deserialize '((n-1 (s #u(1 2 3))))) #f)\
-           (lambda args (eq? (car args) 'wrong-type-arg)))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize \
-                root \
-                '(lambda (node)\
-                   (sync-serialize node '(lambda (inner) (sync-car inner))))))\
-             (lambda args #t)))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize root '(lambda (node) (sync-state)))\
-               #f)\
-             (lambda args #t)))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize\
-                root\
-                '(lambda (node)\
-                   (set! (setter list) (lambda (value) value))))\
-               #f)\
-             (lambda args #t)))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (list?\
-            (sync-serialize \
-             root \
-             '(lambda (node)\
-                (if (setter car) (error 'setter-escape) #t)))))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize \
-                root \
-                '(lambda (node)\
-                   (let ((local (lambda () #t)))\
-                     (set! (setter local) car))))\
-               #f)\
-             (lambda args #t)))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize root '(lambda (node) (rootlet)))\
-               #f)\
-             (lambda args #t)))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize root '(lambda (node) (sync-call '(+ 1 2) #t)))\
-               #f)\
-             (lambda args #t)))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize root '(lambda (node) (error 'expected \"safe\")))\
-               #f)\
-             (lambda args (eq? (car args) 'expected))))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize \
-                root \
-                '(begin\
-                   (error 'compile-expected \"safe\")\
-                   (lambda (node) node)))\
-               #f)\
-             (lambda args (eq? (car args) 'compile-expected))))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize \
-                root \
-                '(begin\
-                   (error 'escape (lambda () 'secret))\
-                   (lambda (node) node)))\
-               #f)\
-             (lambda args (eq? (car args) 'serialization-error))))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize \
-                root \
-                '(lambda (node) (error 'escape (lambda (value) value))))\
-               #f)\
-             (lambda args (eq? (car args) 'serialization-error))))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize root '(lambda (node) (error 'expected \"stop\"))))\
-             (lambda args #t))\
-           (equal? (sync-serialize root '(lambda (node) (sync-car node)))\
-                   `((n-1 (p n-2 n-3))\
-                     (n-3 (s ,(sync-digest (sync-cut #u(2)))))\
-                     (n-2 (c #u(1))))))",
-        "#t",
-    );
-    assert(
-        "(let* ((root (sync-cons #u(1) #u(2)))\
-                (query '(lambda (node) (%sync-let-environment 'counter)))\
-                (run (lambda ()\
-                       (catch #t\
-                         (lambda () (sync-serialize root query) #f)\
-                         (lambda args (car args))))))\
-           (let ((first (run)) (second (run)))\
-             (and first second (eq? first second))))",
-        "#t",
-    );
-    assert(
-        "(let ((root (sync-cons #u(1) #u(2))))\
-           (catch #t\
-             (lambda ()\
-               (sync-serialize root '(lambda (node) (set! + 1)))\
-               #f)\
-             (lambda args #t))\
-           (= (+ 1 2) 3))",
-        "#t",
-    );
-    assert(
-        "(let* ((root (sync-cons #u(1) #u(2)))\
-                (query \
-                 '(let ((count 0))\
-                    (lambda (node)\
-                      (set! count (+ count 1))\
-                      (if (= count 1) (sync-car node) (sync-cdr node)))))\
-                (first (sync-serialize root query))\
-                (second (sync-serialize root query)))\
-           (equal? first second))",
-        "#t",
-    );
-    assert(
-        "(let* ((root \
-                 (let loop ((i 5000) (node (sync-null)))\
-                   (if (= i 0) node\
-                       (loop (- i 1)\
-                             (sync-cons (expression->byte-vector i) node)))))\
-                (serialization (sync-serialize root #f))\
-                (copy (sync-deserialize serialization)))\
-           (and (= (length serialization) 10000)\
-                (equal? (sync-digest root) (sync-digest copy))))",
-        "#t",
-    );
-}
-
 
 #[test]
 fn test_sync_state_and_sync_eval() {
@@ -585,6 +371,8 @@ fn test_sync_let() {
 fn test_unapproved_execution_helpers_are_unavailable() {
     let (_record, assert) = setup_record();
     for name in [
+        "sync-serialize",
+        "sync-deserialize",
         "sync-call-program",
         "%sync-call-program",
         "sync-let-active?",
@@ -614,7 +402,7 @@ fn test_sync_create_all_and_delete() {
 
     assert_eq!(
         JOURNAL.evaluate(
-            format!("(sync-create (hex-string->byte-vector \"{}\"))", record).as_str(),
+            format!("(sync-record! (hex-string->byte-vector \"{}\") {EVAL_RECORD} (sync-null))", record).as_str(),
         ),
         "#t",
     );
@@ -632,7 +420,7 @@ fn test_sync_create_all_and_delete() {
 
     assert_eq!(
         JOURNAL.evaluate(
-            format!("(sync-delete (hex-string->byte-vector \"{}\"))", record).as_str(),
+            format!("(sync-record! (hex-string->byte-vector \"{}\") (sync-null))", record).as_str(),
         ),
         "#t",
     );

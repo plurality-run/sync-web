@@ -1,3 +1,4 @@
+use super::slice::{trace_active, trace_child};
 use super::support::*;
 use crate::*;
 
@@ -110,15 +111,15 @@ const SYNC_LET_ALLOWED: &[&str] = &[
     "sync-cdr",
     "sync-cons",
     "sync-cut",
-    "sync-deserialize",
     "sync-digest",
+    "sync-merge",
     "sync-eval",
     "sync-hash",
     "sync-node?",
     "sync-null",
     "sync-null?",
     "sync-pair?",
-    "sync-serialize",
+    "sync-slice",
     "sync-stub",
     "sync-stub?",
     "throw",
@@ -620,7 +621,7 @@ unsafe fn active_shared_boundary(sc: *mut s7::s7_scheme) -> Option<s7::s7_pointe
             .expect("Failed to acquire sessions lock")
             .get(&(sc as usize))
             .and_then(|session| {
-                if serialization_trace_active(sc) {
+                if trace_active(sc) {
                     session.sync_let_base_env_loc
                 } else {
                     session.sync_let_boundaries.last().copied()
@@ -729,7 +730,7 @@ pub(crate) fn primitive_s7_sync_eval() -> Primitive {
                 s7::s7_gc_unprotect_via_stack(sc, eval_env);
                 return sync_error(sc, "Journal cannot retrieve leaf byte-vector (sync-eval)");
             };
-            serialization_trace_child(sc, root, header_word, true);
+            trace_child(sc, root, header_word, true);
             let cached = SESSIONS
                 .read()
                 .expect("Failed to acquire sessions lock")

@@ -20,8 +20,9 @@ Sync Web 1.6 uses reciprocal bridges for identity, proof reachability, and signe
 |---|---|
 | `journal/` | Rust journal-sdk: HTTP server, S7 Scheme evaluator, RocksDB persistence |
 | `records/` | Scheme record logic: `root`, `standard`, `tree`, `chain`, `ledger`, `federation`, `authorization`, `interface` |
-| `services/` | Web services: `gateway`, `router`, `explorer`, `workbench`, `file-system` |
-| `deploy/` | Single-node Compose-compatible container deployment |
+| `deploy/journal/` | Blank Journal binary and container entry point |
+| `deploy/ledger/` | Fresh Records Ledger binary and container entry point |
+| `deploy/compose/` | Deferred legacy deployment harness |
 | `tests/` | API smoke tests, load tests, multi-node network tests |
 | `docs/` | Documentation site (Astro/Starlight) |
 | `scripts/` | Compact check orchestration and read-only network diagnostics |

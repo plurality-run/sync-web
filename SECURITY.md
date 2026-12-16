@@ -19,7 +19,9 @@ Dependency scanner findings are most useful when accompanied by exploitability o
 
 ## Supported versions
 
-Unless otherwise stated, security fixes target the current `main` branch and latest published release.
+Before `1.0.0`, only the latest stable minor release series receives security fixes. Fixes for that series are published as new patch releases; users should run the latest patch.
+
+When a new stable minor release ships, the previous series reaches end of support and no longer receives security fixes. Prereleases do not change which series is supported. Any exceptions will be announced explicitly.
 
 ## Handling sensitive material
 

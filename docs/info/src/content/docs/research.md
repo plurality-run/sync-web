@@ -64,11 +64,17 @@ In decentralized-web settings, it supports programmable trust overlays for feder
 Use these documents to align terminology and baseline claims before designing new studies.
 The full content that was previously on separate pages is included directly below.
 
-### Whitepaper
+### Whitepaper Version 2
 
-<embed style="height: 800px; width: 100%" src="https://arxiv.org/pdf/2301.10733"></embed>
+<embed style="height: 800px; width: 100%" src="https://arxiv.org/pdf/2612.27152"></embed>
 
-[https://arxiv.org/pdf/2301.10733](https://arxiv.org/pdf/2301.10733)
+[https://arxiv.org/pdf/2612.27152](https://arxiv.org/pdf/2612.27152)
+
+### Digital Identity
+
+<embed style="height: 800px; width: 100%" src="https://arxiv.org/pdf/2506.01856"></embed>
+
+[https://arxiv.org/pdf/2506.01856](https://arxiv.org/pdf/2506.01856)
 
 ### JCDL Poster
 
@@ -76,8 +82,8 @@ The full content that was previously on separate pages is included directly belo
 
 [https://arxiv.org/pdf/2302.05512.pdf](https://arxiv.org/pdf/2302.05512.pdf)
 
-### Digital Identity
+### Whitepaper Version 1
 
-<embed style="height: 800px; width: 100%" src="https://arxiv.org/pdf/2506.01856"></embed>
+<embed style="height: 800px; width: 100%" src="https://arxiv.org/pdf/2301.10733"></embed>
 
-[https://arxiv.org/pdf/2506.01856](https://arxiv.org/pdf/2506.01856)
+[https://arxiv.org/pdf/2301.10733](https://arxiv.org/pdf/2301.10733)

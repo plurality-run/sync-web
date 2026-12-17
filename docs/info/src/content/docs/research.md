@@ -68,7 +68,7 @@ The full content that was previously on separate pages is included directly belo
 
 <embed style="height: 800px; width: 100%" src="https://arxiv.org/pdf/2612.27152"></embed>
 
-[https://arxiv.org/abs/2612.27152](https://arxiv.org/abs/2612.27152)
+[https://arxiv.org/pdf/2612.27152](https://arxiv.org/pdf/2612.27152)
 
 ### Digital Identity
 

@@ -37,7 +37,7 @@ class Node:
     def request(self, method, arguments):
         body = f"((function {method}) (arguments ({arguments})) {self.authentication})"
         self.connection.request("POST", "/interface", body.encode(),
-                                {"Content-Type": "application/scheme"})
+                                {"Content-Type": "text/plain; charset=utf-8"})
         response = self.connection.getresponse()
         text = response.read().decode().strip()
         if response.status != 200 or text.startswith("(error "):

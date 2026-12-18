@@ -27,11 +27,33 @@ class CurrentConsumerScanTests(unittest.TestCase):
             f'call_general("{removed_set}-batch", "{removed_set}-batch!", body)',
             f"((*journal* journal-1 '{removed_get}) path)",
             f'"{removed_call}": true',
-            f'`{removed_get}-batch` is the current operation',
+            f'`/api/v1/general/{removed_get}-batch` is the endpoint',
         )
         for example in examples:
             with self.subTest(example=example):
                 self.assertTrue(any(pattern.search(example) for pattern in scan.PATTERNS))
+
+    def test_distinguishes_retired_api_use_from_current_scheme(self) -> None:
+        legacy_call = "c" + "all!"
+        legacy_get = "g" + "et"
+        legacy_resolve = "res" + "olve"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            lines = (
+                f"((function {legacy_call}) (arguments ((path (*state* work)))))",
+                f"routed `{legacy_call}` uses a resource query",
+                f"((*journal* journal-1 '{legacy_get}) path)",
+                f"(list 'sync-web/journal-signing-key/v1 ((root '{legacy_get}) '(root signing salt)))",
+                f"({legacy_resolve} (0 -1))",
+                f"({legacy_resolve} (cddr tail))",
+                f"({legacy_call} #t)",
+                f"({legacy_call} :resource values :method read)",
+            )
+            (root / "mixed.scm").write_text("\n".join(lines), encoding="utf-8")
+            self.assertEqual(
+                [int(finding.split(":", 2)[1]) for finding in scan.findings(root)],
+                [1, 3, 5, 7],
+            )
 
     def test_scan_covers_canonical_scheme_envelopes_in_tracked_temp_root(self) -> None:
         removed_get = "g" + "et"
@@ -81,11 +103,9 @@ class CurrentConsumerScanTests(unittest.TestCase):
 
     def test_exclusions_are_limited_to_declared_noncurrent_protocol_surfaces(self) -> None:
         self.assertIn("docs/migrations/1.6-resource-api.md", scan.HISTORICAL_FILES)
-        self.assertIn(
-            "tools/journal-cli/tests/head-helper-qualification-v0.1.4/helper/head_expected_old_cas.py",
-            scan.HISTORICAL_FILES,
-        )
-        self.assertEqual(scan.HISTORICAL_PREFIXES, {"records/tests/fixtures/"})
+        self.assertEqual(scan.HISTORICAL_PREFIXES, {"records/tests/fixtures/", "tests/archive/messaging/"})
+        self.assertTrue(scan.skipped(scan.ROOT / "tests/archive/messaging/test_demo.py"))
+        self.assertFalse(scan.skipped(scan.ROOT / "tests/network/four_node.py"))
         self.assertIn("records/lisp/standard.scm", scan.STRUCTURAL_PROTOCOL_FILES)
         self.assertIn("records/lisp/tree.scm", scan.STRUCTURAL_PROTOCOL_FILES)
 

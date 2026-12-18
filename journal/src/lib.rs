@@ -13,7 +13,7 @@ use crate::cache::{
     ResolveSource, ResolvedNode, resolve_branch_with, resolve_node_with, resolve_stump_with,
 };
 pub use crate::config::Config;
-use crate::evaluator::{Primitive, Type, json2lisp, lisp2json, obj2str};
+use crate::evaluator::{Primitive, Type, obj2str};
 #[cfg(feature = "wasm-kernel")]
 use crate::evaluator::StatefulEvaluation;
 use log::debug;
@@ -22,7 +22,6 @@ pub use crate::persistor::{SIZE, Word};
 use crate::scenario_context::ScenarioContext;
 use libc;
 use once_cell::sync::Lazy;
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -264,68 +263,6 @@ impl Journal {
     /// assert!(output == "3");
     pub fn evaluate(&self, query: &str) -> String {
         self.evaluate_record(NULL, query)
-    }
-
-    pub fn evaluate_json(&self, query: Value) -> Value {
-        match json2lisp(&query) {
-            Ok(scheme_query) => {
-                let result = self.evaluate_record(NULL, scheme_query.as_str());
-                match lisp2json(result.as_str()) {
-                    Ok(json_result) => json_result,
-                    Err(_) => {
-                        log::warn!("Failed to parse Scheme result to JSON; result omitted");
-                        lisp2json("(error 'parse-error \"Failed to parse Scheme to JSON\")")
-                    }
-                    .expect("Error parsing the JSON error message"),
-                }
-            }
-            Err(_) => {
-                log::warn!("Failed to parse JSON request to Scheme; request omitted");
-                lisp2json("(error 'parse-error \"Failed to parse JSON to Scheme\")")
-            }
-            .expect("Error parsing the JSON error message"),
-        }
-    }
-
-    /// Convert a Scheme expression into its JSON representation without evaluation.
-    ///
-    /// # Examples
-    /// ```
-    /// use journal_sdk::JOURNAL;
-    /// use serde_json::json;
-    ///
-    /// let output = JOURNAL.scheme_to_json("(+ 1 2)");
-    /// assert_eq!(output, json!(["+", 1, 2]));
-    /// ```
-    pub fn scheme_to_json(&self, query: &str) -> Value {
-        match lisp2json(query) {
-            Ok(json_result) => json_result,
-            Err(_) => {
-                log::warn!("Failed to parse Scheme request to JSON; request omitted");
-                lisp2json("(error 'parse-error \"Failed to parse Scheme to JSON\")")
-            }
-            .expect("Error parsing the JSON error message"),
-        }
-    }
-
-    /// Convert a JSON expression into its Scheme representation without evaluation.
-    ///
-    /// # Examples
-    /// ```
-    /// use journal_sdk::JOURNAL;
-    /// use serde_json::json;
-    ///
-    /// let output = JOURNAL.json_to_scheme(json!(["+", 1, 2]));
-    /// assert_eq!(output, "(+ 1 2)");
-    /// ```
-    pub fn json_to_scheme(&self, query: Value) -> String {
-        match json2lisp(&query) {
-            Ok(scheme_result) => scheme_result,
-            Err(_) => {
-                log::warn!("Failed to parse JSON request to Scheme; request omitted");
-                "(error 'parse-error \"Failed to parse JSON to Scheme\")".to_string()
-            }
-        }
     }
 
     fn evaluate_record(&self, record: Word, query: &str) -> String {

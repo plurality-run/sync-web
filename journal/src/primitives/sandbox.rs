@@ -116,6 +116,9 @@ const SYNC_LET_ALLOWED: &[&str] = &[
     "sync-eval",
     "sync-hash",
     "sync-node?",
+    "sync-datum",
+    "sync-datum?",
+    "sync-datum->list",
     "sync-null",
     "sync-null?",
     "sync-pair?",
@@ -134,7 +137,8 @@ const SYNC_LET_ALLOWED: &[&str] = &[
 ];
 
 enum SyncLetCopyTask {
-    Visit(s7::s7_pointer),
+    Visit(s7::s7_pointer, bool),
+    FinishDatum { address: usize },
     FinishVector {
         address: usize,
         length: s7::s7_int,
@@ -142,6 +146,7 @@ enum SyncLetCopyTask {
     FinishList {
         addresses: Vec<usize>,
         length: usize,
+        dotted: bool,
     },
 }
 
@@ -180,11 +185,11 @@ pub(crate) unsafe fn sync_let_copy(
     allowed_syntax: Option<&HashSet<usize>>,
 ) -> Result<SyncLetProtected, String> {
     unsafe {
-        let mut tasks = vec![SyncLetCopyTask::Visit(value)];
+        let mut tasks = vec![SyncLetCopyTask::Visit(value, false)];
         let mut results = Vec::new();
         while let Some(task) = tasks.pop() {
             match task {
-                SyncLetCopyTask::Visit(value) => {
+                SyncLetCopyTask::Visit(value, inside_datum) => {
                     if value == s7::s7_undefined(sc)
                         || value == s7::s7_unspecified(sc)
                         || value == s7::s7_eof_object(sc)
@@ -203,6 +208,16 @@ pub(crate) unsafe fn sync_let_copy(
                         }
                         sync_let_copy_cleanup(sc, &mut results);
                         return Err("sync-let body contains unavailable syntax".to_string());
+                    }
+                    if crate::evaluator::datum::is_datum(value) {
+                        let address = value as usize;
+                        if !visiting.insert(address) {
+                            sync_let_copy_cleanup(sc, &mut results);
+                            return Err("sync-let does not accept cyclic sync-datums".to_string());
+                        }
+                        tasks.push(SyncLetCopyTask::FinishDatum { address });
+                        tasks.push(SyncLetCopyTask::Visit(crate::evaluator::datum::payload(value), true));
+                        continue;
                     }
                     if sync_is_node(value)
                         || s7::s7_is_null(sc, value)
@@ -251,7 +266,7 @@ pub(crate) unsafe fn sync_let_copy(
                         let length = s7::s7_vector_length(value);
                         tasks.push(SyncLetCopyTask::FinishVector { address, length });
                         for index in (0..length).rev() {
-                            tasks.push(SyncLetCopyTask::Visit(s7::s7_vector_ref(sc, value, index)));
+                            tasks.push(SyncLetCopyTask::Visit(s7::s7_vector_ref(sc, value, index), inside_datum));
                         }
                         continue;
                     }
@@ -269,19 +284,30 @@ pub(crate) unsafe fn sync_let_copy(
                             items.push(s7::s7_car(source));
                             source = s7::s7_cdr(source);
                         }
-                        if !s7::s7_is_null(sc, source) {
+                        let dotted = !s7::s7_is_null(sc, source);
+                        if dotted && !inside_datum {
                             sync_let_copy_cleanup(sc, &mut results);
                             return Err("sync-let accepts only proper lists".to_string());
                         }
                         let length = items.len();
-                        tasks.push(SyncLetCopyTask::FinishList { addresses, length });
+                        tasks.push(SyncLetCopyTask::FinishList { addresses, length, dotted });
+                        if dotted {
+                            tasks.push(SyncLetCopyTask::Visit(source, inside_datum));
+                        }
                         for item in items.into_iter().rev() {
-                            tasks.push(SyncLetCopyTask::Visit(item));
+                            tasks.push(SyncLetCopyTask::Visit(item, inside_datum));
                         }
                         continue;
                     }
                     sync_let_copy_cleanup(sc, &mut results);
                     return Err("sync-let values must be inert data or sync nodes".to_string());
+                }
+                SyncLetCopyTask::FinishDatum { address } => {
+                    let list = results.pop().expect("sync-let datum copy result missing");
+                    let datum = sync_let_protect(sc, crate::evaluator::datum::wrap(sc, list.value));
+                    sync_let_unprotect(sc, list);
+                    visiting.remove(&address);
+                    results.push(datum);
                 }
                 SyncLetCopyTask::FinishVector { address, length } => {
                     let copy = sync_let_protect(sc, s7::s7_make_vector(sc, length));
@@ -293,8 +319,8 @@ pub(crate) unsafe fn sync_let_copy(
                     visiting.remove(&address);
                     results.push(copy);
                 }
-                SyncLetCopyTask::FinishList { addresses, length } => {
-                    let mut copy: Option<SyncLetProtected> = None;
+                SyncLetCopyTask::FinishList { addresses, length, dotted } => {
+                    let mut copy = dotted.then(|| results.pop().expect("sync-let dotted tail missing"));
                     for _ in 0..length {
                         let item = results.pop().expect("sync-let list copy result missing");
                         let cell = sync_let_protect(

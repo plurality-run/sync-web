@@ -17,10 +17,10 @@ HISTORICAL_FILES = {
     "docs/ideas/dev-1.5-plan.md",
     "docs/ideas/federation.md",
     "docs/migrations/1.6-resource-api.md",
-    "tools/journal-cli/tests/head-helper-qualification-v0.1.4/helper/head_expected_old_cas.py",
 }
 HISTORICAL_PREFIXES = {
     "records/tests/fixtures/",
+    "tests/archive/messaging/",
 }
 STRUCTURAL_PROTOCOL_FILES = {
     "records/LANGUAGE.md",
@@ -41,13 +41,14 @@ SCHEME_ENVELOPE_PATTERN = re.compile(
 )
 PATTERNS = (
     re.compile(r"/general/(?:get|get-batch|set|set-batch|call|resolve|resolve-batch)(?:[/?`'\"\s]|$)"),
-    re.compile(r"(?:journal|\*journal\*)[^\n]{0,100}'(?:get|get-batch|set!|set-batch!|call!|resolve|resolve-batch)\b"),
+    # Direct legacy reads use the journal dispatcher, not arbitrary object methods.
+    re.compile(r"\(\s*\*journal\*\s+[^()\s]+\s+'(?:get|get-batch|resolve|resolve-batch)(?=[\s)])"),
     re.compile(r"\b(?:post_json|post_scheme|call|call_general)\([^\n]{0,100}[\"'](?:get|get-batch|set|set-batch|call|resolve|resolve-batch)[\"']"),
     re.compile(r"(?:functionName|[\"']function[\"'])\s*:\s*[\"'](?:get|get-batch|set!|set-batch!|call!|resolve|resolve-batch)[\"']"),
     re.compile(r"[\"'](?:get|set!|call!|resolve)[\"']\s*:\s*(?:true|false|\{|\[)"),
     re.compile(r"\((?:get|set!|call!)\s+(?:#t|#f)\)"),
-    re.compile(r"\(resolve\s+(?:#t|#f|\([^)]*\))\)"),
-    re.compile(r"`(?:get|get-batch|set!|set-batch!|call!|resolve|resolve-batch)`"),
+    # A retired resolve grant takes a boolean or a literal index range, not a local expression.
+    re.compile(r"\(resolve\s+(?:#t|#f|\(\s*-?\d+\s+-?\d+\s*\))\s*\)"),
 )
 
 

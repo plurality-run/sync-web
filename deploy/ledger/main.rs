@@ -65,7 +65,7 @@ fn install_expression(config: &Config, root_secret: &str, interface_secret: &str
         "({} ((root-secret \"{}\") (interface-secret \"{}\"){endpoint}) {} '{} '{} '{} '{} '{} '{} '{} '{})",
         record!("control"), escape_scheme_string(root_secret), escape_scheme_string(interface_secret),
         record!("root"), record!("standard"), record!("map"), record!("linear-chain"),
-        record!("ledger"), record!("federation"), record!("routes"), record!("authorization"),
+        record!("ledger"), record!("federation"), record!("aliases"), record!("authorization"),
         record!("operation"),
     )
 }
@@ -104,7 +104,7 @@ async fn main() {
             }
         }
         if config.step.is_empty() && config.period.is_finite() && config.period > 0.0 {
-            config.step = format!("(*step* \"{}\")", escape_scheme_string(&root_secret));
+            config.step = format!("(*step* \"{}\" (scheduled))", escape_scheme_string(&root_secret));
         }
     }).await;
 }

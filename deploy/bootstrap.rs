@@ -2,10 +2,10 @@ use journal_sdk::{Config, JOURNAL};
 use log::info;
 use rocket::config::Config as RocketConfig;
 use rocket::data::{Limits, ToByteUnit};
-use rocket::response::content::{RawHtml, RawText};
-use rocket::serde::json::Json;
-use rocket::{get, post, routes};
-use serde_json::Value;
+use rocket::http::{ContentType, Status};
+use rocket::response::content::RawHtml;
+use rocket::request::{FromRequest, Outcome};
+use rocket::{Request, get, post, routes};
 use std::io::{self, Read};
 use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,8 +20,6 @@ const INDEX_HTML: &str = r#"<!DOCTYPE html>
     <body style="padding: 0 20px; font-family: 'Consolas'">
  <ul>
      <li><a href="/interface">Interface</a></li>
-     <li><a href="/interface/scheme-to-json">Scheme to JSON</a></li>
-     <li><a href="/interface/json-to-scheme">JSON to Scheme</a></li>
  </ul>
     </body>
 </html>
@@ -36,17 +34,16 @@ const INTERFACE_HTML: &str = r#"<!DOCTYPE html>
  <textarea id="query" rows="8" cols="128" spellcheck="false"></textarea>
  </br>
  </br>
- <button type="button" onclick="customSubmit('application/scheme')">Scheme</button>
- <button type="button" onclick="customSubmit('application/json')">JSON</button>
+ <button type="button" onclick="customSubmit()">Scheme</button>
  </br>
  <ul id="history">
  </ul>
  <script>
-     function customSubmit(contentType) {
+     function customSubmit() {
   let query = document.getElementById('query').value;
   fetch('', {
       method: 'POST',
-      headers: { 'Content-Type': contentType },
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       body: query,
   }).then(response => {
       return response.text();
@@ -88,34 +85,72 @@ async fn inform_interface() -> RawHtml<String> {
     RawHtml(String::from(INTERFACE_HTML))
 }
 
-#[post("/interface", format = "application/json", data = "<query>", rank = 1)]
-async fn evaluate_interface_json(query: Json<Value>) -> Json<Value> {
-    Json(JOURNAL.evaluate_json(query.into_inner()))
+struct SchemeContentType;
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for SchemeContentType {
+    type Error = ();
+
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
+        // A missing header is allowed; a malformed header is not missing.
+        let mut values = request.headers().get("Content-Type");
+        let Some(value) = values.next() else {
+            return Outcome::Success(Self);
+        };
+        if values.next().is_none()
+            && value.parse::<ContentType>().is_ok_and(|media| {
+                media.is_plain()
+                    && media.params().filter(|(name, _)| name == "charset").all(|(_, value)| {
+                        value.eq_ignore_ascii_case("utf-8")
+                    })
+            })
+        {
+            Outcome::Success(Self)
+        } else {
+            Outcome::Error((Status::UnsupportedMediaType, ()))
+        }
+    }
 }
 
-#[post("/interface", data = "<query>", rank = 2)]
-async fn evaluate_interface_scheme(query: &str) -> String {
+#[post("/interface", data = "<query>")]
+async fn evaluate_interface_scheme(_media: SchemeContentType, query: &str) -> String {
     JOURNAL.evaluate(query)
 }
 
-#[get("/interface/scheme-to-json", format = "text/html")]
-async fn inform_scheme_to_json() -> RawHtml<String> {
-    RawHtml(String::from(INTERFACE_HTML))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rocket::http::Header;
+    use rocket::local::asynchronous::Client;
 
-#[post("/interface/scheme-to-json", data = "<query>", rank = 1)]
-async fn scheme_to_json(query: &str) -> Json<Value> {
-    Json(JOURNAL.scheme_to_json(query))
-}
-
-#[get("/interface/json-to-scheme", format = "text/html")]
-async fn inform_json_to_scheme() -> RawHtml<String> {
-    RawHtml(String::from(INTERFACE_HTML))
-}
-
-#[post("/interface/json-to-scheme", data = "<query>", format = "json", rank = 1)]
-async fn json_to_scheme(query: Json<Value>) -> RawText<String> {
-    RawText(JOURNAL.json_to_scheme(query.into_inner()))
+    #[rocket::async_test]
+    async fn interface_requires_utf8_plain_text_when_content_type_is_present() {
+        let client = Client::tracked(rocket::build().mount("/", routes![evaluate_interface_scheme]))
+            .await
+            .unwrap();
+        for (content_type, expected) in [
+            (None, Status::Ok),
+            (Some("text/plain"), Status::Ok),
+            (Some("Text/Plain; Charset=\"UTF-8\""), Status::Ok),
+            (Some("text/plain; charset=iso-8859-1"), Status::UnsupportedMediaType),
+            (Some("application/json"), Status::UnsupportedMediaType),
+            (Some("application/scheme"), Status::UnsupportedMediaType),
+            (Some("text/html"), Status::UnsupportedMediaType),
+            (Some("text"), Status::UnsupportedMediaType),
+            (Some("text/plain; charset="), Status::UnsupportedMediaType),
+            (Some(""), Status::UnsupportedMediaType),
+        ] {
+            let mut request = client.post("/interface").body("42");
+            if let Some(content_type) = content_type {
+                request = request.header(Header::new("Content-Type", content_type));
+            }
+            let response = request.dispatch().await;
+            assert_eq!(response.status(), expected, "{content_type:?}");
+            if expected == Status::Ok {
+                assert_eq!(response.into_string().await.as_deref(), Some("42"));
+            }
+        }
+    }
 }
 
 pub async fn run(config: Config, prepare: impl FnOnce(&mut Config)) {
@@ -191,12 +226,7 @@ pub async fn run(config: Config, prepare: impl FnOnce(&mut Config)) {
             routes![
                 index,
                 inform_interface,
-                evaluate_interface_json,
-                evaluate_interface_scheme,
-                inform_scheme_to_json,
-                scheme_to_json,
-                inform_json_to_scheme,
-                json_to_scheme
+                evaluate_interface_scheme
             ],
         )
         .configure(rocket_config)

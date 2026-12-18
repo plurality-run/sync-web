@@ -1,20 +1,5 @@
 use super::*;
-use crate::evaluator::lisp2json;
-
-pub(super) fn parse_scheme_string(text: &str) -> Result<String, String> {
-    let value = lisp2json(text).map_err(|_| "expected one Scheme string".to_string())?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| "expected one Scheme string".to_string())?;
-    if object.len() != 1 {
-        return Err("expected one Scheme string".to_string());
-    }
-    object
-        .get("*type/string*")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| "expected one Scheme string".to_string())
-}
+pub(super) use crate::evaluator::scheme_io::parse_scheme_string;
 
 pub(super) struct DetachedLease(u64);
 

@@ -1,6 +1,7 @@
-(lambda (assertions-src standard-src routes-src)
+(lambda (assertions-src standard-src map-src routes-src)
   (eval assertions-src)
-  (define routes-node ((eval standard-src) 'init routes-src))
+  (define standard (eval standard-src))
+  (define routes-node (standard 'init routes-src (list (standard 'init map-src))))
   (define routes (sync-eval routes-node))
   (define a "https://a.invalid/Interface")
   (define b "http://b.invalid/iface")
@@ -24,6 +25,19 @@
   (assert ((routes 'principal) one) 'rocky)
   (assert ((routes 'principal) two) 'ester)
   (assert ((routes 'principal) three) #f)
+
+  ;; A binding or its absence can be proved without revealing another binding.
+  (for-each
+   (lambda (binding)
+     (let* ((full (routes))
+            (proof (car (sync-slice full (lambda (node) (((sync-eval node) 'route) (car binding))))))
+            (partial (sync-eval proof)))
+       (assert (sync-digest proof) (sync-digest full))
+       (assert ((partial 'route) (car binding)) (cadr binding))
+       (assert (catch 'availability-error
+                 (lambda () ((partial 'route) 'ester) #f)
+                 (lambda args #t)) #t)))
+   (list (list 'rocky one) '(unbound #f)))
   (assert ((routes 'route) 'rocky '()) (list -1 a -1 b -1))
   (assert ((routes 'route) 'rocky '(40)) (list 40 a -1 b -1))
   (assert ((routes 'route) 'rocky '(40 -1 12)) (list 40 a -1 b 12))

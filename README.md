@@ -26,7 +26,7 @@ Sync Web 1.6 uses reciprocal bridges for identity, proof reachability, and signe
 | `tests/` | API smoke tests, load tests, multi-node network tests |
 | `docs/` | Documentation site (Astro/Starlight) |
 | `scripts/` | Compact check orchestration and read-only network diagnostics |
-| `tools/` | Optional standalone tools, including `journal-cli`, Messenger, and the agent recorder |
+| `tools/` | Optional standalone tools, including Messenger and the agent recorder |
 
 ## Quickstart
 
@@ -41,9 +41,9 @@ docker compose -f deploy/compose/general/compose.yaml up
 
 Use `podman-compose` or `podman compose` instead of `docker compose` if that is your container runtime. Plurality 0.1.0 retains the Sandia 1.6.2 installer, supporting fresh installation and exact updates from 1.5.0 or released 1.6.0/1.6.1 through the explicit update procedure; unsupported or unmarked existing databases fail closed. Already-diverged endpoint configuration needs the explicit repair in [`docs/migrations/1.6.2-endpoint-sync.md`](docs/migrations/1.6.2-endpoint-sync.md); code installation alone does not repair it. See `deploy/compose/general/README.md` for full configuration options, `tests/release-qa/README.md` for exact-image acceptance checks, and `docs/development-checks.md` for validation commands and tool dependencies.
 
-## Messaging Demo
+## Archived Messaging Demo
 
-[`tests/demos/messaging`](tests/demos/messaging/README.md) provides a manual, local-HTTP Linux amd64 demo with Messenger, Explorer, and two Pi agents. It uses released Journal artifacts and explicit bridge/mailbox warm-up, with configurable LiteLLM and polling settings.
+The former messaging demo is preserved under [`tests/archive/messaging`](tests/archive/messaging/README.md). It is not installed, run, or tested as part of v0.2. Its instructions are historical; the Python Journal CLI it used is not shipped in v0.2.
 
 ## License
 

@@ -1,4 +1,4 @@
-(macro (config root standard map-source chain ledger federation routes authorization operation)
+(macro (config root standard map-source chain ledger federation aliases authorization operation)
   ;; Install ordinary functions in the handler scope, with request-local nodes.
   (define operations
     '(
@@ -18,13 +18,15 @@
   (define (execute! . options)
     (let ((fields (~named-fields options '(:program)))
           (before-ledger ledger-node)
-          (before-hooks hooks-node))
+          (before-hooks hooks-node)
+          (before-federation federation-node))
       (if (null? fields) (error 'control-query-error "Missing :program"))
       (catch #t
         (lambda () (~execute-program (cadar fields) ~dispatch-owner))
         (lambda error-args
           (set! ledger-node before-ledger)
           (set! hooks-node before-hooks)
+          (set! federation-node before-federation)
           (apply throw error-args)))))
 
   (define (~dispatch-owner method options)
@@ -37,7 +39,50 @@
            (path (assq :path fields))
            (value (assq :value fields)))
       (if (not path) (error 'control-query-error "Missing :path"))
-      (~configure-hook! (cadr path) (and value (cadr value)) (and value #t))))
+      (let ((setting (cadr path)))
+        (if (and (pair? setting) (memq (car setting) '(bridge bridges)))
+            (~configure-bridge! setting value)
+            (~configure-hook! setting (and value (cadr value)) (and value #t))))))
+
+  (define (~configure-bridge! path value)
+    (let ((federation (sync-eval federation-node)))
+      (let ((result
+             (cond
+              ((equal? path '(bridges accept-unmatched?))
+               (apply (federation 'accept-unmatched!) (if value (cdr value) '())))
+              ((and (proper-list? path) (= (length path) 2) (eq? (car path) 'bridge))
+               (let ((endpoint (cadr path)))
+                 (if value
+                     (let ((role (cadr value)))
+                       (unless (memq role '(initiate accept block clear))
+                         (error 'argument-error "Expected initiate, accept, block, or clear"))
+                       ((federation 'configure!) endpoint
+                        (case role ((initiate) 'connect) ((clear) #f) (else role)))
+                       (when (memq role '(block clear))
+                         (let ((ledger (sync-eval ledger-node)))
+                           ((ledger 'delete!) (expression->byte-vector 'bridges)
+                            (expression->byte-vector endpoint))
+                           (set! ledger-node (ledger))))
+                       #t)
+                     (~bridge-description federation (sync-eval ledger-node) endpoint))))
+              ((and (equal? path '(bridges)) (not value))
+               (let ((ledger (sync-eval ledger-node)))
+                 (let inventory ((endpoints (append (map car ((federation 'policies)))
+                                                    (map byte-vector->expression ((ledger 'bridge-keys)))))
+                                 (seen '()))
+                   (cond ((null? endpoints) '())
+                         ((member (car endpoints) seen) (inventory (cdr endpoints) seen))
+                         (else (cons (~bridge-description federation ledger (car endpoints))
+                                     (inventory (cdr endpoints) (cons (car endpoints) seen))))))))
+              (else (error 'configuration-error "Invalid bridge setting: ~S" path)))))
+        (set! federation-node (federation))
+        result)))
+
+  (define (~bridge-description federation ledger endpoint)
+    (let ((policy ((federation 'configure!) endpoint)))
+      (list (list 'endpoint endpoint)
+            (list 'policy (if (eq? policy 'connect) 'initiate policy))
+            (list 'checkpoint? ((federation '~bridge-established?) ledger endpoint)))))
 
   (define* (~owner-request request verifier (outer-evaluate #f) (owner-configure #f)
                                  (continuation? #f) (stage-head #f) (outbound #f) (recall-remote #f) (resume-owner #f))
@@ -59,7 +104,10 @@
                       (~envelope-fields (if arguments (cadr arguments) '()) #f))))
         (case (cadr function)
           ((evaluate!)
-           (let ((route (assq :route (~named-fields options '(:query :route :step)))))
+           (let* ((fields (~named-fields options '(:query :route :step :read-only? :prefer-known-route?)))
+                  (route (assq :route fields)))
+             (when (and (assq :prefer-known-route? fields) (or (not route) (null? (cadr route))))
+               (error 'control-query-error ":prefer-known-route? requires an originating route"))
              (if (and outer-evaluate (not (and route (not (null? (cadr route))))))
                  (list (outer-evaluate) #f)
                  (~evaluate #f options #t outbound recall-remote resume-owner))))
@@ -104,6 +152,9 @@
   (define (~bridge-established? endpoint)
     (((sync-eval federation-node) '~bridge-established?) (sync-eval ledger-node) endpoint))
 
+  (define (~require-bridge-role endpoint direction)
+    (((sync-eval federation-node) '~require-first-contact) endpoint direction))
+
   (define (~acquire-bridge-head codec endpoint exchange)
     (((sync-eval federation-node) '~acquire-bridge-head) (sync-eval ledger-node) codec endpoint exchange))
 
@@ -118,33 +169,51 @@
       result))
 
   (define* (~evaluate working-route options (report? #f) (outbound #f) (recall-remote #f) (resume-owner #f))
-    (let* ((fields (~named-fields options '(:query :route :step)))
+    (let* ((fields (~named-fields options '(:query :route :step :read-only? :prefer-known-route?)))
+           (prefer (assq :prefer-known-route? fields))
            (query (assq :query fields))
            (route (assq :route fields))
-           (step (assq :step fields)))
+           (step (assq :step fields))
+           (mode (assq :read-only? fields))
+           (read-only? (and mode (cadr mode))))
+      (when (and mode (not (boolean? read-only?)))
+        (error 'control-query-error "Expected boolean :read-only?"))
       (if (or (not query) (and step (not (integer? (cadr step)))))
           (error 'control-query-error "Expected :query and an optional integer :step"))
       (let* ((remote (and route (not (null? (cadr route)))))
              (step (if step (cadr step) -1)))
+        (when (and prefer (not (and remote (not working-route) (boolean? (cadr prefer)))))
+          (error 'control-query-error "Expected boolean :prefer-known-route? on originating routed evaluate!"))
         (if remote
             (begin
               (~query-plan (cadr query) #t #t)
               (unless (and outbound (not working-route))
                 (error 'federation-unimplemented "Outbound evaluation requires the trusted dispatcher"))
-              (let* ((working (~outbound-working-route (sync-eval ledger-node) (cadr route)))
-                     (result (outbound working (cadr query) step)))
-                (if report? (list result #f) result)))
+              (let* ((ledger (sync-eval ledger-node))
+                     (target (cadr route))
+                     (route (if (sync-datum? target)
+                                (let ((payload (sync-datum->list target)))
+                                  (unless (= (length payload) 2)
+                                    (error 'route-error "evaluate! :route requires an unstepped live destination"))
+                                  (car (~route-datum-parts ledger payload)))
+                                (~live-route-target ledger target)))
+                     (working (~outbound-working-route ledger route))
+                     (working (if (and prefer (cadr prefer))
+                                  (~outbound-working-route ledger (~prefer-known-route ledger route))
+                                  working))
+                     (result (outbound working (if read-only? (list 'read-only (cadr query)) (cadr query)) step)))
+                (if report? (list result '()) result)))
             (let* ((candidate (sync-eval ledger-node))
                    (prepared (~prepare-with-recall candidate
-                              (and working-route (list working-route (~working-principal candidate working-route)))
+                              (and working-route (list working-route working-route))
                               (cadr query) step recall-remote))
                    (report (if (and resume-owner (pair? (cadddr prepared)))
-                               (resume-owner (cddr prepared))
-                               (~commit-operation candidate prepared))))
+                               (resume-owner (cddr prepared) read-only?)
+                               (~commit-operation candidate prepared read-only?))))
               (if report? report (car report)))))))
 
-  (define (~commit-operation candidate prepared)
-    (let ((report (~apply-operation! candidate prepared)))
+  (define* (~commit-operation candidate prepared (read-only? #f))
+    (let ((report (~apply-operation! candidate prepared read-only?)))
       (set! ledger-node (candidate))
       report))
 
@@ -154,14 +223,14 @@
         (~execute-program hook dispatch arguments))))
 
   (define (~evaluation-report? report)
-    (and (proper-list? report) (= (length report) 2) (boolean? (cadr report))))
+    (and (proper-list? report) (= (length report) 2) (proper-list? (cadr report))))
 
   (define (~complete-evaluation report operation dispatch)
     (if (not (~evaluation-report? report)) report
         (begin
-          (when (cadr report)
+          (when (pair? (cadr report))
             (catch #t
-              (lambda () (~journal-hook 'journal-evaluate-mutation dispatch (list operation (car report))))
+              (lambda () (~journal-hook 'journal-evaluate-mutation dispatch (list operation (car report) (cadr report))))
               (lambda args #f)))
           (car report))))
 
@@ -228,12 +297,81 @@
 
   (define (~ledger-hook name ledger arguments)
     (let ((hook (~configure-hook! (list 'hooks name) #f #f)))
-      (when hook
+      (and hook
         (let ((capability (lambda (method)
                             (if (not (memq method '(call! create! delete! copy! rewind!)))
                                 (error 'authorization-error "Not a local mutation hook operation: ~S" method))
                             (ledger method))))
           (apply (~masked-lambda hook) (cons capability arguments))))))
+
+  (define (~live-route-target ledger target)
+    (if (symbol? target)
+        (or ((ledger 'call!) (expression->byte-vector 'context) (expression->byte-vector 'aliases)
+             'route (list target))
+            (error 'route-error "No live route for alias: ~S" target))
+        target))
+
+  (define (~prefer-known-route ledger route)
+    (if (null? (cdr route)) route
+        (let ((direct (list (car (reverse route))))
+              (context (expression->byte-vector 'context))
+              (aliases (expression->byte-vector 'aliases)))
+          (if (catch 'availability-error
+                (lambda () ((ledger 'call!) context aliases 'principal (list direct)))
+                (lambda args #f))
+              direct
+              (~shorter-route route
+                (catch 'availability-error
+                  (lambda () ((ledger 'call!) context aliases 'routes '()))
+                  (lambda args '())))))))
+
+  (define (~shorter-route route known)
+    (let ((destination (car (reverse route))))
+      (let choose ((rest known) (best route))
+        (if (null? rest) best
+            (let ((candidate (car rest)))
+              (choose (cdr rest)
+                      (if (and (< (length candidate) (length best))
+                               (equal? (car (reverse candidate)) destination))
+                          candidate best)))))))
+
+  (define (~route-datum-parts ledger payload)
+    (unless (and (pair? payload) (eq? (car payload) 'route)
+                 (or (= (length payload) 2)
+                     (and (= (length payload) 4) (eq? (caddr payload) :steps)
+                          (proper-list? (cadddr payload))
+                          (let loop ((steps (cadddr payload)))
+                            (or (null? steps)
+                                (and (integer? (car steps)) (loop (cdr steps))))))))
+      (error 'route-error "Invalid route datum"))
+    (when (and (not ledger) (symbol? (cadr payload)))
+      (error 'route-error "Federated result contains an unresolved route alias"))
+    (list (~live-route-target ledger (cadr payload))
+          (if (= (length payload) 4) (cadddr payload) '())))
+
+  (define* (~canonical-route-values ledger value (prefix #f))
+    ;; The prefix ends at the source viewpoint. Its terminal selector belongs to
+    ;; the typed value, not to the enclosing operation that returned it.
+    (define (project route selectors)
+      (let loop ((path prefix) (endpoints '()) (steps '()))
+        (if (or (not path) (null? (cdr path)))
+            (cons (append (reverse endpoints) route)
+                  (if (or (pair? selectors) (and prefix (not (equal? steps (make-list (length steps) -1)))))
+                      (list :steps (append (reverse steps) selectors))
+                      '()))
+            (loop (cddr path) (cons (cadr path) endpoints) (cons (car path) steps)))))
+    (let walk ((value value))
+      (cond ((sync-datum? value)
+             (let ((payload (sync-datum->list value)))
+               (if (and (pair? payload) (eq? (car payload) 'route))
+                   (let ((parts (~route-datum-parts ledger payload)))
+                     (~indexed-outbound-route ledger (car parts) (cadr parts))
+                     (sync-datum (cons 'route (if prefix (apply project parts) (cons (car parts) (cddr payload))))))
+                   value)))
+            ((pair? value) (cons (walk (car value)) (walk (cdr value))))
+            ((and (vector? value) (not (byte-vector? value)))
+             (list->vector (map walk (vector->list value))))
+            (else value))))
 
   (define (~outbound-working-route ledger route)
     (~indexed-outbound-route ledger route '()))
@@ -241,7 +379,7 @@
   (define* (~indexed-outbound-route ledger route steps (ceiling #f))
     (if (symbol? route)
         (or ((ledger 'recall) #f -1 (expression->byte-vector 'context)
-             (expression->byte-vector 'routes) -1 'route (list route steps) :ceiling ceiling)
+             (expression->byte-vector 'aliases) -1 'route (list route steps) :ceiling ceiling)
             (error 'route-error "No published route for principal: ~S" route))
         (begin
           (unless (and (pair? route) (proper-list? route))
@@ -255,21 +393,20 @@
                         (unless (string? (car rest)) (error 'route-error "Expected an endpoint URL"))
                         (cons (car rest) (index (cdr rest) (if (null? steps) '() (cdr steps)))))))))))
 
-  (define (~working-principal ledger working-route)
-    ((ledger 'call!) (expression->byte-vector 'context) (expression->byte-vector 'routes)
-     'principal (list working-route)))
-
-  (define (~require-working-principal ledger working-route original)
-    ;; Re-entry must not substitute the current occupant of a reassigned route.
-    (unless (and (symbol? original)
-                 (eq? original (~working-principal ledger working-route)))
-      (error 'authorization-error "Federated route no longer identifies the original principal"))
+  (define (~require-bound-route ledger working-route original)
+    ;; The continuation binds the authenticated route, not a mutable alias.
+    (unless (and (pair? working-route) (proper-list? working-route)
+                 (equal? working-route original))
+      (error 'authorization-error "Federated continuation does not match its authenticated route"))
     original)
 
   (define (~serve-recall-proof working-route original anchor step namespace resource state method arguments)
     ;; Serve one resolved read from the witnessed view, under current grants.
-    (unless (and (integer? step) (>= step 0) (integer? state)
-                 (symbol? namespace) (symbol? resource) (symbol? method))
+    (define directory? (and (eq? namespace 'content) (not resource) (not state) (not method)))
+    (unless (and (integer? step) (>= step 0)
+                 (symbol? namespace)
+                 (or directory? (and (integer? state) (symbol? resource)))
+                 (if method (symbol? method) (null? arguments)))
       (error 'control-query-error "Expected concrete recall coordinates"))
     (let* ((ledger (sync-eval ledger-node))
            (ns (expression->byte-vector namespace))
@@ -278,7 +415,7 @@
            (ceiling (and prefix? (car anchor)))
            (base (and (not prefix?) anchor))
            (proof-mode (if prefix? 'prefix #t)))
-      (~require-working-principal ledger working-route original)
+      (~require-bound-route ledger working-route original)
       (let* ((head (if prefix?
                        (let ((proof ((ledger 'recall) #f step #f #f #f :metadata 'coordinates
                                      :ceiling ceiling :proof? 'prefix)))
@@ -286,15 +423,19 @@
                            (error 'integrity-error "Recall proof does not match the selected historical head"))
                          (cadr proof))
                        ((ledger 'recall) base step #f #f #f :metadata 'coordinates)))
-             (coordinates ((ledger 'recall) base step ns name state :metadata 'coordinates :ceiling ceiling))
-             (selected-state (cadr (assq 'state coordinates))))
+             (coordinates (and (not directory?)
+                               ((ledger 'recall) base step ns name state :metadata 'coordinates :ceiling ceiling)))
+             (selected-state (and coordinates (cadr (assq 'state coordinates)))))
         (unless (~authorized? ledger working-route namespace
-                 (list 'recall :resource resource :method method :arguments arguments
-                       :route '() :steps (list step) :heads (cdr (assq 'latest-published-index head))
-                       :state selected-state :state-head (cadr (assq 'state-head coordinates))))
+                 (append '(recall)
+                         (if directory? '() (list :resource resource :state selected-state
+                                                 :state-head (cadr (assq 'state-head coordinates))))
+                         (if method (list :method method :arguments arguments) '())
+                         (list :route '() :steps (list step) :heads (cdr (assq 'latest-published-index head)))))
           (error 'authorization-error "Historical operation is not authorized"))
-        (car ((ledger 'recall) base step ns name selected-state method
-              (~method-arguments arguments) :ceiling ceiling :proof? proof-mode)))))
+        (car ((ledger 'recall) base step ns (and resource name) selected-state method
+              (~method-arguments arguments) :metadata (and (not method) 'discovery)
+              :ceiling ceiling :proof? proof-mode)))))
 
   (define* (~prepare-signed-evaluation codec working-route
                                              sender-anchor sender-step key-proof
@@ -303,7 +444,10 @@
     (let ((verified (~verify-invocation 'verify-evaluation working-route sender-anchor sender-step key-proof
                       terminal-anchor terminal-step route-proof body signature)))
       (apply ~prepare-federated codec working-route (car verified)
-             (append (decode-query (cadr verified)) (if recall-remote (list recall-remote) '())))))
+             (let ((query (decode-query (cadr verified))))
+               (cons (~canonical-route-values (sync-eval ledger-node) (car query)
+                       (~outbound-working-route (sync-eval ledger-node) working-route))
+                     (append (cdr query) (if recall-remote (list recall-remote) '())))))))
 
   (define (~serve-signed-recall working-route sender-anchor sender-step key-proof
                                 terminal-anchor terminal-step route-proof read-anchor body signature decode-read)
@@ -335,24 +479,29 @@
          (advance (~resume-operation (cadr work) (resolver ledger (caddr work) (cadddr work))))))))
 
   (define* (~prepare-federated codec working-route original query (step -1) (recall-remote #f))
-    (let ((prepared (~prepare-with-recall (sync-eval ledger-node) (list working-route original)
-                     query step recall-remote)))
-      (list working-route original (cadr prepared) (~encode-prepared codec (caddr prepared)))))
+    (let* ((read-only? (and (pair? query) (eq? (car query) 'read-only)))
+           (expression (if read-only?
+                           (begin
+                             (unless (and (proper-list? query) (= (length query) 2))
+                               (error 'control-query-error "Invalid read-only evaluation"))
+                             (cadr query))
+                           query))
+           (prepared (~prepare-with-recall (sync-eval ledger-node) (list working-route original)
+                      expression step recall-remote)))
+      (append (list working-route original (cadr prepared) (~encode-prepared codec (caddr prepared)))
+              (if read-only? (list #t) '()))))
 
-  (define (~resume-prepared-federated! codec working-route original reads prepared)
+  (define* (~resume-prepared-federated! codec working-route original reads prepared (read-only? #f))
     (~commit-operation (sync-eval ledger-node)
-     (list (list working-route original) reads (~decode-prepared codec prepared) '())))
+     (list (list working-route original) reads (~decode-prepared codec prepared) '()) read-only?))
 
   (define* (~authorized? ledger working-route namespace operation (partial? #f))
     (or (not working-route)
         (and (eq? namespace 'content)
              (catch 'resource-error
                (lambda ()
-                 (let* ((context (expression->byte-vector 'context))
-                        (principal (~working-principal ledger working-route)))
-                   (and (symbol? principal)
-                        ((ledger 'call!) context (expression->byte-vector 'authorization)
-                         (if partial? 'recall-possible? 'authorized?) (list principal operation)))))
+                 ((ledger 'call!) (expression->byte-vector 'context) (expression->byte-vector 'authorization)
+                  (if partial? 'recall-possible? 'authorized?) (list working-route operation)))
                (lambda args #f)))))
 
   (define (~recorded-arguments arguments)
@@ -394,7 +543,7 @@
     `((define operation-instance #f)
       (define (open-operation)
         (or operation-instance
-            (let ((instance (,(eval operation) ~named-fields ~method-arguments ~envelope-fields ~authorized? ~ledger-hook ~indexed-outbound-route ~outbound-working-route ~recorded-arguments ~require-working-principal)))
+            (let ((instance (,(eval operation) ~named-fields ~method-arguments ~envelope-fields ~authorized? ~ledger-hook ~indexed-outbound-route ~outbound-working-route ~recorded-arguments ~require-bound-route ~canonical-route-values)))
               (set! operation-instance instance)
               instance)))
       ,@(map (lambda (name)
@@ -416,7 +565,8 @@
               (initial-hooks ((root 'get) '(private control hooks)))
               (ledger-node initial-ledger)
               (hooks-node initial-hooks)
-              (federation-node ((root 'get) '(root object federation))))
+              (initial-federation ((root 'get) '(root object federation)))
+              (federation-node initial-federation))
          ,@operations
          ,@operation-bindings
          (let ((result (let () ,@body)))
@@ -425,6 +575,8 @@
              ((root 'set!) '(root object ledger) ledger-node))
            (unless (equal? initial-hooks hooks-node)
              ((root 'set!) '(private control hooks) hooks-node))
+           (unless (equal? initial-federation federation-node)
+             ((root 'set!) '(root object federation) federation-node))
            result))))
 
   (define (setting key) (cadr (assq key config)))
@@ -447,7 +599,7 @@
   (set! chain (eval chain))
   (set! ledger (eval ledger))
   (set! federation (eval federation))
-  (set! routes (eval routes))
+  (set! aliases (eval aliases))
   (set! authorization (eval authorization))
   (define owner-verifier (sync-hash (expression->byte-vector (setting 'interface-secret))))
   (if (equal? owner-verifier (sync-hash (expression->byte-vector root-secret)))
@@ -467,7 +619,7 @@
               (chain-node (standard 'init ',chain))
               (ledger (sync-eval (standard 'init ',ledger
                                  (list (standard 'init (standard 'class)) map-node map-node chain-node chain-node)))))
-         ((ledger 'create!) (expression->byte-vector 'context) (expression->byte-vector 'routes) ',routes)
+         ((ledger 'create!) (expression->byte-vector 'context) (expression->byte-vector 'aliases) ',aliases (list map-node))
          ((ledger 'create!) (expression->byte-vector 'context) (expression->byte-vector 'authorization) ',authorization)
          ((root 'set!) '(root object ledger) (ledger))
          ((root 'set!) '(root object federation) (standard 'init ',federation))
@@ -501,10 +653,31 @@
                    (lambda (bytes) (crypto-sign (cdr old) bytes)))))
               ((root 'set!) '(interface root-verifier) (sync-hash (expression->byte-vector new-secret)))))))
          #t))))
+  (define exchange-installed
+    '(define (exchange-bridge codec endpoint stage)
+       (~require-bridge-role endpoint 'outbound)
+       (let* ((local ((root 'get) '(private control interface-url)))
+              (established? (~bridge-established? endpoint)))
+         (unless local (error 'federation-endpoint-error "No public Interface URL configured"))
+         (unless ((root 'get) '(private control federation-head-signature))
+           (error 'availability-error "No signed Federation head published"))
+         (let ((offer
+                (if established?
+                    (~acquire-bridge-head codec endpoint
+                     (lambda (approved signer)
+                       (sync-remote approved (list '(function accept-federation-head)
+                                                   (list 'arguments (list local signer))))))
+                    (~acquire-first-bridge-head codec endpoint 'outbound
+                     (lambda (approved)
+                       (sync-remote approved (list '(function accept-federation-head)
+                                                   (list 'arguments local))))))))
+           (stage endpoint offer (if established? 'outbound-refresh 'outbound))))))
+
   (install-control
    `(*set-step* ,root-secret
      ,(installed-handler '(root secret query)
-       '(
+       `(
+         ,exchange-installed
          (define (dispatch method options)
            (sync-call (list '*step* secret (list 'publication-hook method options)) #t))
          (define (publication-dispatch method options)
@@ -517,15 +690,35 @@
                       (if (and (eq? method 'evaluate!) (~evaluation-report? result)) (car result) result))))
                  report)))
          (cond
-           ((null? query)
+           ((or (null? query) (equal? query '(scheduled)))
             ;; Root authentication also guards the private write transition.
             (let ((step (sync-call (list '*step* secret '(publish)) #t)))
               (when (integer? step)
                 (catch #t
                   (lambda ()
                     (~journal-hook 'journal-step-publication publication-dispatch (list step)))
-                  (lambda args #f)))
+                  (lambda args #f))
+                (when (equal? query '(scheduled))
+                  (for-each
+                   (lambda (policy)
+                     (when (eq? (cadr policy) 'connect)
+                       (catch #t
+                         (lambda ()
+                           (sync-call (list '*step* secret (list 'exchange (car policy))) #t))
+                         (lambda args #f))))
+                   (((sync-eval federation-node) 'policies)))))
               step))
+           ((and (proper-list? query) (= (length query) 2) (eq? (car query) 'exchange))
+            (let ((standard (eval ',standard)))
+              (exchange-bridge (sync-eval (standard 'init (standard 'class))) (cadr query)
+               (lambda (endpoint offer direction)
+                 (sync-call (list '*step* secret (list 'stage-exchange endpoint offer direction)) #t)))))
+           ((and (proper-list? query) (= (length query) 4) (eq? (car query) 'stage-exchange))
+            (let ((standard (eval ',standard)))
+              (unless (memq (cadddr query) '(outbound outbound-refresh))
+                (error 'control-query-error "Expected an outbound bridge continuation"))
+              (~stage-bridge-head! (sync-eval (standard 'init (standard 'class)))
+               (cadr query) (caddr query) (cadddr query))))
            ((and (proper-list? query) (= (length query) 3) (eq? (car query) 'publication-hook))
             ;; Reenter through the Root-authenticated step, not the owner query handler.
             (let ((options (caddr query)))
@@ -548,7 +741,8 @@
   (install-control
    `(*set-query* ,root-secret
      ,(installed-handler '(root query)
-       `((define (fresh-codec)
+       `(,exchange-installed
+         (define (fresh-codec)
            (let ((standard (eval ',standard)))
              (sync-eval (standard 'init (standard 'class)))))
          (let* ((continuation-tag
@@ -574,7 +768,7 @@
                (lambda (request)
                  (sync-call (cons (list 'continuation (continuation-tag request)) request) #t)))
               (resume-owner
-               (lambda (prepared)
+               (lambda (prepared read-only?)
                  (let* ((codec (fresh-codec))
                         (report (call-inner
                                  (list '(function resume-owner-inner!)
@@ -582,8 +776,8 @@
                                              (list ((root 'get) '(interface verifier))
                                                    (~encode-prepared codec (car prepared))
                                                    (map (lambda (slice) ((codec 'serialize) slice #f))
-                                                        (cadr prepared))))))))
-                   (if (and (pair? report) (eq? (car report) 'error)) (list report #f) report))))
+                                                        (cadr prepared)) read-only?))))))
+                   (if (and (pair? report) (eq? (car report) 'error)) (list report '()) report))))
               (outer-evaluate
                (and (configure! :path '(hooks journal-evaluate-mutation))
                     (lambda ()
@@ -600,31 +794,19 @@
                          (lambda (method options)
                            (let ((arguments (list 'arguments (~recorded-arguments options))))
                              (if (eq? method 'evaluate!)
-                                 (call-inner (list '(function evaluate-inner!) arguments authentication))
+                                 (let ((nested (call-inner (list '(function evaluate-inner!) arguments authentication))))
+                                   (if (~evaluation-report? nested)
+                                       (list (car nested) (pair? (cadr nested)))
+                                       nested))
                                  (sync-call (list (list 'function method) arguments authentication) #t)))))))))
               (exchange-head
                (lambda (endpoint)
-                 (let* ((codec (fresh-codec))
-                        (established? (~bridge-established? endpoint))
-                        (offer
-                         (if established?
-                             (~acquire-bridge-head codec endpoint
-                              (lambda (approved signer)
-                                (sync-remote approved (list '(function read-federation-head)
-                                                            (list 'arguments signer)))))
-                             (let ((local ((root 'get) '(private control interface-url))))
-                               (unless local
-                                 (error 'federation-endpoint-error "No public Interface URL configured"))
-                               (unless ((root 'get) '(private control federation-head-signature))
-                                 (error 'availability-error "No signed Federation head published"))
-                               (~acquire-first-bridge-head codec endpoint 'outbound
-                                (lambda (approved)
-                                  (sync-remote approved (list '(function accept-federation-head)
-                                                               (list 'arguments local)))))))))
-                   (call-inner (list '(function stage-bridge-head-inner!)
-                                     (list 'arguments (list (list 'endpoint endpoint) (list 'offer offer)
-                                                            (list 'direction (and (not established?) 'outbound))))
-                                     (assq 'authentication query))))))
+                 (exchange-bridge (fresh-codec) endpoint
+                  (lambda (endpoint offer direction)
+                    (call-inner (list '(function stage-bridge-head-inner!)
+                                      (list 'arguments (list (list 'endpoint endpoint) (list 'offer offer)
+                                                             (list 'direction direction)))
+                                      (assq 'authentication query)))))))
               (owner-configure
                (lambda (options)
                  (let* ((fields (~named-fields options '(:path :value)))
@@ -685,27 +867,36 @@
                           (offer ((federation '~signed-offer) ledger endpoint (lambda (bytes) signature) signer)))
                      ((federation '~encode-offer) codec offer)))))
               (accept-head
-               (lambda (endpoint)
-                 (let* ((reply (read-head #f))
-                        (standard (eval ',standard))
-                        (codec (sync-eval (standard 'init (standard 'class))))
-                        (offer (~acquire-first-bridge-head codec endpoint 'inbound
-                                (lambda (approved)
-                                  (sync-remote approved '((function read-federation-head))))))
-                        (result (call-inner (list '(function stage-bridge-head-inner!)
-                                                 (list 'arguments (list endpoint offer))))))
-                   (if (eq? result #t) reply result))))
+               (lambda (request)
+                 (let* ((peer-established? (not (string? request)))
+                        (endpoint (if peer-established? (car request) request)))
+                   (~require-bridge-role endpoint 'inbound)
+                   ;; The reply follows the peer's checkpoint; our acquisition follows ours.
+                   (let* ((refresh? (~bridge-established? endpoint))
+                          (reply (read-head (and peer-established? (cadr request))))
+                          (codec (fresh-codec))
+                          (offer (if refresh?
+                                     (~acquire-bridge-head codec endpoint
+                                      (lambda (approved signer)
+                                        (sync-remote approved (list '(function read-federation-head)
+                                                                    (list 'arguments signer)))))
+                                     (~acquire-first-bridge-head codec endpoint 'inbound
+                                      (lambda (approved)
+                                        (sync-remote approved '((function read-federation-head)))))))
+                          (result (call-inner (list '(function stage-bridge-head-inner!)
+                                                   (list 'arguments (if refresh? (list endpoint offer 'refresh)
+                                                                        (list endpoint offer)))))))
+                     (if (eq? result #t) reply result)))))
               (read-terminal-route
                (lambda (step route)
                  (unless (and (integer? step) (>= step 0) (proper-list? route) (pair? route))
                    (error 'control-query-error "Invalid terminal route proof coordinates"))
                  (let* ((codec (fresh-codec))
-                        (ledger (sync-eval ledger-node))
-                        (proof ((ledger 'recall) #f step (expression->byte-vector 'context)
-                                (expression->byte-vector 'routes) -1 'principal (list route) :proof? 'prefix)))
-                   (unless (symbol? (cadr proof))
-                     (error 'authorization-error "No published reverse route at the witnessed terminal"))
-                   ((codec 'serialize) (car proof) #f))))
+                        (ledger (sync-eval ledger-node)))
+                   (unless (((sync-eval federation-node) 'granted-route?) ledger route)
+                     (error 'authorization-error "No current grants for this incoming route"))
+                   ((codec 'serialize)
+                    (car ((ledger 'recall) #f step #f #f #f :metadata 'coordinates :proof? 'prefix)) #f))))
               (read-route-hop
                (lambda (digest head step endpoint)
                  (unless (and (byte-vector? digest) (integer? head) (integer? step)
@@ -741,7 +932,9 @@
                    (let ((wire (sync-remote destination (list '(function read-federation-terminal-route)
                                                             (list 'arguments (list step route))))))
                      (when (and (pair? wire) (eq? (car wire) 'error))
-                       (error 'availability-error "Terminal did not supply route evidence"))
+                       (if (and (pair? (cdr wire)) (equal? (object->string (cadr wire)) "'authorization-error"))
+                           (error 'authorization-error "Terminal refused the incoming route")
+                           (error 'availability-error "Terminal did not supply route evidence")))
                      ((codec 'deserialize) wire)))))
               (outbound-context
                (lambda ()
@@ -754,12 +947,13 @@
                (lambda (working expression step)
                  (let* ((context (outbound-context)) (codec (fresh-codec)))
                    (((sync-eval federation-node) 'request-evaluation) (sync-eval ledger-node)
-                    (list (car context) working) expression step (cadr context)
+                    (list (car context) working)
+                    (~canonical-route-values (sync-eval ledger-node) expression) step (cadr context)
                     (lambda (endpoint body signature)
                       (let ((response (sync-remote endpoint (list '(function federated-evaluation)
                                                                   (list 'arguments (list body signature))))))
                         (if (and (pair? response) (eq? (car response) 'error)) response
-                            (cadr (~decode-prepared codec response)))))
+                            (~canonical-route-values #f (cadr (~decode-prepared codec response)) working))))
                     (list (route-hop-fetcher codec) (terminal-route-fetcher codec))))))
               (outbound-recall
                (lambda (ledger spec evidence)
@@ -795,7 +989,12 @@
                                       outbound-recall))))
                         (report (call-inner (list '(function resume-federated-inner!) (list 'arguments prepared)))))
                    (if (and (pair? report) (eq? (car report) 'error)) report
-                       (~encode-prepared codec (list 'value (car report)))))))
+                       (~encode-prepared codec
+                        (list 'value
+                              (~complete-evaluation report
+                               (list '(function federated-evaluation) (list 'arguments (list (list-ref body 4))))
+                               (lambda (method options)
+                                 (error 'authorization-error "Federated evaluation hook has no Journal dispatch")))))))))
               (inbound-recall
                (lambda (body signature)
                  (let* ((codec (fresh-codec)))
@@ -849,8 +1048,16 @@
                          (equal? (assq 'function request) '(function accept-federation-head)))
                     (~envelope-fields request '(function arguments))
                     (let ((arguments (assq 'arguments request)))
-                      (unless (and arguments (string? (cadr arguments)))
-                        (error 'control-query-error "Expected a first-contact endpoint selector"))
+                      (unless (and arguments
+                                   (let ((selector (cadr arguments)))
+                                     (or (string? selector)
+                                         (and (proper-list? selector) (= (length selector) 2)
+                                              (string? (car selector))
+                                              (let ((signer (cadr selector)))
+                                                (and (proper-list? signer) (= (length signer) 2)
+                                                     (byte-vector? (car signer))
+                                                     (or (not (cadr signer)) (integer? (cadr signer)))))))))
+                        (error 'control-query-error "Expected an exact bridge endpoint and optional refresh signer"))
                       (list (accept-head (cadr arguments)) #f)))
                    ((and (proper-list? request)
                          (member (assq 'function request)
@@ -884,16 +1091,21 @@
                          (not (assq 'authentication request)))
                     (~envelope-fields request '(function arguments))
                     (let ((arguments (assq 'arguments request)))
-                      (unless (and arguments (proper-list? (cadr arguments)) (= (length (cadr arguments)) 2))
+                      (unless (and arguments (proper-list? (cadr arguments))
+                                   (or (= (length (cadr arguments)) 2)
+                                       (and (= (length (cadr arguments)) 3) (eq? (caddr (cadr arguments)) 'refresh))))
                         (error 'control-query-error "Invalid inbound bridge continuation arguments"))
                       (list (stage-head (list :endpoint (caadr arguments) :offer (cadadr arguments)
-                                              :direction 'inbound)) #f)))
+                                              :direction (if (= (length (cadr arguments)) 3) 'inbound-refresh 'inbound))) #f)))
                    ((and (proper-list? request)
                          (equal? (assq 'function request) '(function resume-federated-inner!)))
                     (begin
                        (~envelope-fields request '(function arguments))
                        (let ((arguments (assq 'arguments request)))
-                         (unless (and arguments (proper-list? (cadr arguments)) (= (length (cadr arguments)) 4))
+                         (unless (and arguments (proper-list? (cadr arguments))
+                                      (or (= (length (cadr arguments)) 4)
+                                          (and (= (length (cadr arguments)) 5)
+                                               (eq? (list-ref (cadr arguments) 4) #t))))
                            (error 'control-query-error "Invalid federated continuation arguments"))
                          (list (apply ~resume-prepared-federated!
                                       (fresh-codec) (cadr arguments)) #f))))
@@ -901,13 +1113,14 @@
                          (equal? (assq 'function request) '(function resume-owner-inner!)))
                     (~envelope-fields request '(function arguments))
                     (let ((arguments (cadr (assq 'arguments request))))
-                      (unless (and (proper-list? arguments) (= (length arguments) 3)
+                      (unless (and (proper-list? arguments) (= (length arguments) 4)
+                                   (boolean? (cadddr arguments))
                                    (equal? (car arguments) ((root 'get) '(interface verifier))))
                         (error 'authentication-error "Owner authorization changed before re-entry"))
                       (let* ((codec (fresh-codec)))
                         (list (~commit-operation (sync-eval ledger-node)
                                (list #f '() (~decode-prepared codec (cadr arguments))
-                                     (map (codec 'deserialize) (caddr arguments))))
+                                     (map (codec 'deserialize) (caddr arguments))) (cadddr arguments))
                               #f))))
                    ((member (assq 'function request)
                             '((function evaluate-inner!) (function stage-bridge-head-inner!)))

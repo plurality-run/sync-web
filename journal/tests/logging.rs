@@ -33,7 +33,8 @@ fn evaluation_diagnostics_omit_request_and_result_bodies() {
     let sentinel = "JOURNAL-LOG-LEAK-SENTINEL";
     let result = JOURNAL.evaluate(&format!("(error 'probe \"{sentinel}\")"));
     assert!(result.contains(sentinel));
-    JOURNAL.scheme_to_json(&format!("(malformed . {sentinel}"));
+    let malformed = JOURNAL.evaluate(&format!("(malformed . {sentinel}"));
+    assert!(malformed.starts_with("(error "), "{malformed}");
 
     let logged = LOGGER
         .0

@@ -40,7 +40,7 @@ arguments = [
   "../lisp/control.scm",
   "../lisp/operation.scm",
   "../lisp/federation.scm",
-  "../lisp/routes.scm",
+  "../lisp/aliases.scm",
   "../lisp/authorization.scm",
 ]
 
@@ -75,10 +75,10 @@ test = "unit/test-log-count.scm"
 arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/log-chain.scm"]
 
 [[case]]
-name = "Standalone Routes Test"
+name = "Standalone Aliases Test"
 kind = "unit"
-test = "unit/test-routes.scm"
-arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/routes.scm"]
+test = "unit/test-aliases.scm"
+arguments = ["unit/unit-harness.scm", "../lisp/standard.scm", "../lisp/map.scm", "../lisp/aliases.scm"]
 
 [[case]]
 name = "Fresh Control Journal Test"
@@ -94,7 +94,7 @@ arguments = [
   "../lisp/log-chain.scm",
   "../lisp/ledger.scm",
   "../lisp/federation.scm",
-  "../lisp/routes.scm",
+  "../lisp/aliases.scm",
   "../lisp/authorization.scm",
   "../lisp/value-map.scm",
   "../lisp/batch-collector.scm",

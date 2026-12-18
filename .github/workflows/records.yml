@@ -4,33 +4,26 @@ on:
   workflow_dispatch:
   push:
     branches: ["**"]
-    paths: ["records/**", "journal/**", "deploy/compose/general/**", ".github/workflows/records.yml"]
+    paths: &records_inputs
+      - 'records/**'
+      - 'journal/**'
+      - 'deploy/bootstrap.rs'
+      - 'deploy/bin/ledger/**'
+      - 'deploy/ledger/**'
+      - 'tests/network/**'
+      - 'tests/load/single_node.py'
+      - 'scripts/build-wasmer-kernel'
+      - '.github/workflows/records.yml'
   pull_request:
     branches: ["main"]
-    paths: ["records/**", "journal/**", "deploy/compose/general/**", ".github/workflows/records.yml"]
+    paths: *records_inputs
 
 concurrency:
   group: "records-${{ github.ref }}"
   cancel-in-progress: true
 
 jobs:
-  changes:
-    runs-on: ubuntu-latest
-    outputs:
-      core: ${{ steps.filter.outputs.core }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: |
-            core:
-              - 'records/**'
-              - 'journal/**'
-
   test:
-    needs: changes
-    if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -74,3 +67,19 @@ jobs:
         run: |
           source journal/target/records-kernel/env.sh
           journal/target/release/records-test --suite records/tests/suite.toml --jobs 1
+      - name: Test embedded Ledger HTTP and route viewpoints
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: journal/target
+          RUST_MIN_STACK: '16777216'
+        run: |
+          source journal/target/records-kernel/env.sh
+          export SYNC_WEB_DATABASE="$RUNNER_TEMP/ledger-http/db"
+          cargo test --release --locked --manifest-path journal/Cargo.toml --features embedded-ledger --bin ledger
+          cargo build --release --locked --manifest-path journal/Cargo.toml --features embedded-ledger --bin ledger
+          sudo unshare --net sh -ec '
+            ip link set lo up
+            exec runuser -u "$SUDO_USER" -- env SYNC_WEB_WASMER_KERNEL="$1" \
+              SYNC_WEB_WASMER_KERNEL_SHA256="$2" RUST_MIN_STACK=16777216 \
+              python3 tests/network/route_viewpoints.py journal/target/release/ledger "$3"
+          ' sh "$SYNC_WEB_WASMER_KERNEL" "$SYNC_WEB_WASMER_KERNEL_SHA256" "$RUNNER_TEMP/route-viewpoints"

@@ -1,6 +1,6 @@
-(define-class (routes)
-  (define-method (*init* self)
-    (set! (self '(1)) (expression->byte-vector '())))
+(define-class (aliases)
+  (define-method (*init* self bindings)
+    (set! (self '(1)) bindings))
 
   (define-method (route self principal (steps (let ((route ((self '~route) principal))) (set! self #f) route)))
     (if (not self) steps
@@ -21,8 +21,14 @@
     (map cadr ((self 'principal-routes))))
 
   (define-method (principal-routes self)
-    (map (lambda (row) (list (string->symbol (car row)) (cadr row)))
-         (byte-vector->expression (self '(1)))))
+    (let ((bindings (sync-eval (self '(1))))
+          (names (expression->byte-vector 'names)))
+      (unless ((bindings 'keys-complete?) names)
+        (error 'availability-error "Alias inventory is unavailable"))
+      (map (lambda (key)
+             (let ((row ((self '~lookup) bindings names key)))
+               (list (string->symbol (car row)) (cadr row))))
+           ((bindings 'keys) names))))
 
   (define-method (add! self principal route)
     ((self '~update!) 'add! principal route))
@@ -56,27 +62,51 @@
 
   (define-method (~route self principal)
     ((self '~check-principal) principal)
-    (let ((row ((self '~find-binding) ((self 'principal-routes)) car principal)))
+    (let ((row ((self '~lookup) (sync-eval (self '(1))) (expression->byte-vector 'names)
+                ((self '~key) (symbol->string principal)))))
       (and row (cadr row))))
 
   (define-method (~principal self route)
     ((self '~check-route) route)
-    (let ((row ((self '~find-binding) ((self 'principal-routes)) cadr route)))
-      (and row (car row))))
+    (let ((name ((self '~lookup) (sync-eval (self '(1))) (expression->byte-vector 'endpoints)
+                 ((self '~key) route))))
+      (and name (string->symbol (car name)))))
+
+  (define-method (~key self value)
+    ;; An absence proof may need a sibling's key, but not its binding.
+    (sync-hash (expression->byte-vector (list value))))
+
+  (define-method (~lookup self bindings namespace key)
+    (let ((value ((bindings 'get) namespace key)))
+      (cond ((eq? value #t) #f)
+            ((byte-vector? value) (byte-vector->expression value))
+            (else (error 'availability-error "Alias binding is unavailable")))))
 
   (define-method (~update! self operation principal route)
-    ((self '~check-principal) principal)
-    ((self '~check-route) route)
-    (let ((result ((self '~change-binding) ((self 'principal-routes)) operation principal route)))
-      (case (car result)
-        ;; Persist names as strings so symbol spelling never depends on reader syntax.
-        ((changed)
-         (set! (self '(1))
-               (expression->byte-vector
-                (map (lambda (row) (list (symbol->string (car row)) (cadr row))) (cadr result)))))
-        ((unchanged) #t)
-        (else (error 'route-error "Cannot ~S Routes binding (~S): ~S ~S"
-                     operation (car result) principal route)))))
+    (let* ((old-route ((self '~route) principal))
+           (old-name ((self '~principal) route))
+           (same? (and old-route (equal? old-route route) (eq? old-name principal)))
+           (bindings (sync-eval (self '(1))))
+           (names (expression->byte-vector 'names))
+           (endpoints (expression->byte-vector 'endpoints))
+           (name (symbol->string principal))
+           (name-key ((self '~key) name))
+           (route-key ((self '~key) route)))
+      (if (not (case operation
+                 ((add!) (and (not old-route) (not old-name)))
+                 ((remove!) (or same? (and (not old-route) (not old-name))))
+                 ((reroute!) (and old-route (or same? (not old-name))))))
+          (error 'route-error "Cannot ~S alias ~S for route ~S" operation principal route))
+      (cond ((and (eq? operation 'remove!) same?)
+             ((bindings 'delete!) names name-key)
+             ((bindings 'delete!) endpoints route-key)
+             (set! (self '(1)) (bindings)))
+            ((or (eq? operation 'remove!) same?) #t)
+            (else
+             (if old-route ((bindings 'delete!) endpoints ((self '~key) old-route)))
+             ((bindings 'set!) names name-key (expression->byte-vector (list name route)))
+             ((bindings 'set!) endpoints route-key (expression->byte-vector (list name)))
+             (set! (self '(1)) (bindings))))))
 
   (define-method (~indexed-route self route steps)
     (if (not (and (proper-list? steps) (<= (length steps) (+ (length route) 1))))
@@ -102,38 +132,4 @@
                     (if (and (pair? steps) (= (car steps) -1))
                         (trim (cdr steps))
                         (reverse steps))))
-            (loop (cddr rest) (cons (cadr rest) urls) steps)))))
-
-  ;; Each row is (principal route); one replacement updates both lookups.
-  (define-method (~find-binding self bindings field key)
-    (let loop ((bindings bindings))
-      (cond ((null? bindings) #f)
-            ((equal? (field (car bindings)) key) (car bindings))
-            (else (loop (cdr bindings))))))
-
-  (define-method (~replace-binding self bindings old replacement)
-    (let loop ((bindings bindings))
-      (cond ((null? bindings) (if replacement (list replacement) '()))
-            ((equal? (car bindings) old)
-             (if replacement (cons replacement (cdr bindings)) (cdr bindings)))
-            (else (cons (car bindings) (loop (cdr bindings)))))))
-
-  ;; Return an internal outcome and the prospective binding table.
-  (define-method (~change-binding self bindings operation principal route)
-    (let ((by-principal ((self '~find-binding) bindings car principal))
-          (by-route ((self '~find-binding) bindings cadr route)))
-      (case operation
-        ((add!)
-         (if (or by-principal by-route) (list 'collision bindings)
-             (list 'changed ((self '~replace-binding) bindings #f (list principal route)))))
-        ((remove!)
-         (cond ((and (not by-principal) (not by-route)) (list 'unchanged bindings))
-               ((and by-principal (equal? by-principal by-route))
-                (list 'changed ((self '~replace-binding) bindings by-principal #f)))
-               (else (list 'mismatch bindings))))
-        ((reroute!)
-         (cond ((not by-principal) (list 'mismatch bindings))
-               ((equal? by-principal by-route) (list 'unchanged bindings))
-               (by-route (list 'collision bindings))
-               (else (list 'changed ((self '~replace-binding) bindings by-principal
-                                     (list principal route))))))))))
+            (loop (cddr rest) (cons (cadr rest) urls) steps))))))

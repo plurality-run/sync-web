@@ -111,13 +111,14 @@
              (let* ((left? (zero? ((self '~bit) hash depth)))
                     (next (loop (if left? (sync-car children) (sync-cdr children)) (+ depth 1)))
                     (sibling (if left? (sync-cdr children) (sync-car children))))
-               (if (and remove? (sync-null? next))
-                   ;; A singleton leaf must collapse; a deeper branch must not move.
-                   (case ((self '~kind) sibling)
-                     ((empty leaf) sibling)
-                     ((unknown) (error 'availability-error "Map deletion needs the sibling shape"))
-                     ((branch) (if left? ((self '~branch) next sibling) ((self '~branch) sibling next))))
-                   (if left? ((self '~branch) next sibling) ((self '~branch) sibling next))))))))))
+               (cond ((and remove? (sync-null? next))
+                      ;; A singleton leaf can move up; a deeper branch cannot.
+                      (case ((self '~kind) sibling)
+                        ((empty leaf) sibling)
+                        ((unknown) (error 'availability-error "Map deletion needs the sibling shape"))
+                        ((branch) (if left? ((self '~branch) next sibling) ((self '~branch) sibling next)))))
+                     ((and remove? (sync-null? sibling) (eq? ((self '~kind) next) 'leaf)) next)
+                     (else (if left? ((self '~branch) next sibling) ((self '~branch) sibling next)))))))))))
 
   (define-method (~inventory self node)
     (let loop ((node node) (names '()) (complete? #t))

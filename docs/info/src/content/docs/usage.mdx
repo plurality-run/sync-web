@@ -6,7 +6,6 @@ sidebar:
 head: []
 ---
 
-import { TabItem, Tabs } from '@astrojs/starlight/components';
 
 This section covers day-to-day interaction patterns for users who need to read, write, pin, and synchronize state.
 It focuses on the Sync Web 1.6 `general` interface shape.
@@ -142,23 +141,20 @@ The sections below focus on stable request patterns that are easy to lint, test,
 ### Endpoint Catalog
 
 Use this catalog as a quick orientation map.
-The `/interface` execution endpoint accepts Scheme or JSON runtime calls via content negotiation, while the conversion endpoints are for debugging and payload authoring.
+The Journal `/interface` execution endpoint accepts UTF-8 Scheme requests and returns Scheme results. Send `Content-Type: text/plain; charset=utf-8`; `text/plain` without a charset and requests without a `Content-Type` are also accepted. Unsupported or malformed content types return HTTP 415.
 
 | Endpoint | Description |
 | --- | --- |
-| `POST /interface` | Executes Scheme requests or JSON requests depending on `Content-Type`. |
-| `POST /interface/scheme-to-json` | Converts Scheme expressions into JSON payload representations. |
-| `POST /interface/json-to-scheme` | Converts JSON payloads back into Scheme forms for debugging and validation. |
+| `POST /interface` | Executes a Scheme request. |
 
 ### Ledger Path Syntax
 
-Public ledger/interface paths use flat token lists. In Scheme, write local paths as `(*state* alice notes)` or `(-1 *state* alice notes)`. Bridge traversal is a concise prefix of directional bridge names with optional indexes: `(-1 partner 12 archive *state* bob report)` selects the current local head, partner index 12, the current archive head, and then Bob's terminal-local report. In JSON, the same path is `[-1, "partner", 12, "archive", "*state*", "bob", "report"]`.
+Public ledger/interface paths use flat token lists. In Scheme, write local paths as `(*state* alice notes)` or `(-1 *state* alice notes)`. Bridge traversal is a concise prefix of directional bridge names with optional indexes: `(-1 partner 12 archive *state* bob report)` selects the current local head, partner index 12, the current archive head, and then Bob's terminal-local report.
 
 An optional leading integer selects the local head; each optional integer after a bridge name selects that destination journal's head. Every omitted index defaults to the current head (`-1`). A namespace marker such as `*state*` ends traversal, so remaining tokens are ordinary terminal-local path segments. Nested list paths are an internal ledger representation and are not accepted as public API input.
 
-Terminal path keys remain typed. JSON number `123`, JSON string `"123"`, and JSON wrapped Scheme string `{"*type/string*":"123"}` identify distinct Tree keys corresponding to Scheme integer `123`, symbol `|123|`, and string `"123"`. A number before the terminal namespace remains a history selector; a number after `*state*` is an ordinary integer key. Clients must preserve directory-entry segment values exactly rather than converting them with `String()` or decoding and re-encoding them.
+Terminal path keys remain typed. Scheme integer `123`, symbol `|123|`, and string `"123"` identify distinct Tree keys. A number before the terminal namespace remains a history selector; a number after `*state*` is an ordinary integer key. Clients must preserve directory-entry segment values exactly rather than converting them with `String()` or decoding and re-encoding them.
 
-Scheme-to-JSON conversion retains JSON objects for proper symbol-key alists with unique keys. If a symbol-key alist repeats any key text, it becomes an ordered array of two-element arrays so no entry is lost: `((a 1) (a 2))` converts to `[["a",1],["a",2]]` and round-trips exactly.
 
 ### Authentication and Authorization
 
@@ -173,25 +169,9 @@ Two caller identities are recognized:
 
 When calling through the **gateway** (`/api/v1/...`), you do not construct the authentication block — the gateway handles it from your session or API token. When calling the interface **directly** (`/interface`), you supply it manually:
 
-<Tabs syncKey="lisp-json">
-  <TabItem label="Lisp">
-
 ```scheme
 (authentication ((identity (*state* alice)) (credentials "interface-secret")))
 ```
-
-  </TabItem>
-  <TabItem label="JSON">
-
-```json
-"authentication": {
-  "identity": ["*state*", "alice"],
-  "credentials": {"*type/string*": "interface-secret"}
-}
-```
-
-  </TabItem>
-</Tabs>
 
 #### Namespaces and explicit grants
 
@@ -227,7 +207,6 @@ Interface administrators must be local principals. Bridge-derived principals can
 
 ### Request Envelope
 
-Most JSON integrations can standardize on this envelope and only vary `function` and `arguments`.
 That keeps client implementations simple and makes troubleshooting easier across services.
 
 | Field | Type | Required | Notes |
@@ -238,7 +217,7 @@ That keeps client implementations simple and makes troubleshooting easier across
 
 > **Note:**
 >
-> In Scheme form, API queries are association lists. In JSON form, they are objects with equivalent fields.
+> Journal API queries are Scheme association lists.
 >
 ### Operation Examples
 
@@ -247,9 +226,6 @@ You can copy them into Workbench first, then move them into automation once vali
 
 #### Read (blank read-only `use!`)
 
-<Tabs syncKey="lisp-json">
-  <TabItem label="Lisp">
-
 ```scheme
 ((function use!)
  (arguments ((path (*state* docs article hash))
@@ -257,32 +233,9 @@ You can copy them into Workbench first, then move them into automation once vali
  (authentication ((identity (*state* alice)) (credentials "password"))))
 ```
 
-  </TabItem>
-  <TabItem label="JSON">
-
-```json
-{
-  "function": "use!",
-  "arguments": {
-    "path": ["*state*", "docs", "article", "hash"],
-    "read-only?": true
-  },
-  "authentication": {
-    "identity": ["*state*", "alice"],
-    "credentials": {"*type/string*": "password"}
-  }
-}
-```
-
-  </TabItem>
-</Tabs>
-
 > **Info:** blank read-only `use!` reads current Stage. Use `retrieve` with `pinned?` and `proof?` for committed history and verifiable proof material.
 >
 #### Write (`put!`)
-
-<Tabs syncKey="lisp-json">
-  <TabItem label="Lisp">
 
 ```scheme
 ((function put!)
@@ -291,27 +244,6 @@ You can copy them into Workbench first, then move them into automation once vali
              (expression? #t)))
  (authentication ((identity (*state* alice)) (credentials "password"))))
 ```
-
-  </TabItem>
-  <TabItem label="JSON">
-
-```json
-{
-  "function": "put!",
-  "arguments": {
-    "path": ["*state*", "docs", "article", "hash"],
-    "value": "0xabc123",
-    "expression?": true
-  },
-  "authentication": {
-    "identity": ["*state*", "alice"],
-    "credentials": {"*type/string*": "password"}
-  }
-}
-```
-
-  </TabItem>
-</Tabs>
 
 #### Federated committed read (`retrieve`)
 
@@ -332,31 +264,11 @@ The Gateway removes `$federation` from arguments, the origin journal signs a dir
 
 #### Pin (`pin!`)
 
-<Tabs syncKey="lisp-json">
-  <TabItem label="Lisp">
-
 ```scheme
 ((function pin!)
  (arguments ((path (-1 *state* docs article hash))))
  (authentication ((identity (*state* alice)) (credentials "password"))))
 ```
-
-  </TabItem>
-  <TabItem label="JSON">
-
-```json
-{
-  "function": "pin!",
-  "arguments": {"path": [-1, "*state*", "docs", "article", "hash"]},
-  "authentication": {
-    "identity": ["*state*", "alice"],
-    "credentials": {"*type/string*": "password"}
-  }
-}
-```
-
-  </TabItem>
-</Tabs>
 
 Pin and unpin are always local retention operations. Unpin rejects a complete scalar or batch call before permanent retention changes when any target directly or ancestrally encompasses committed `*crypto*` material. For remote content, first perform a federated `retrieve` with `proof?` enabled, then pin the returned proof at its full `Self`-relative bridge/history path. Explorer performs this two-step workflow automatically; it never asks the terminal journal to pin on the origin's behalf.
 
@@ -376,9 +288,6 @@ Pruning is available only to Root or configured local Interface administrators; 
 
 #### Bridge (`bridge!`)
 
-<Tabs syncKey="lisp-json">
-  <TabItem label="Lisp">
-
 ```scheme
 ((function bridge!)
  (arguments ((name journal_b)
@@ -386,63 +295,3 @@ Pruning is available only to Root or configured local Interface administrators; 
              (remote-name journal_a)))
  (authentication ((credentials "password"))))
 ```
-
-  </TabItem>
-  <TabItem label="JSON">
-
-```json
-{
-  "function": "bridge!",
-  "arguments": {
-    "name": "journal_b",
-    "interface": {"*type/string*": "http://journal-b.example.org/api/v1/journal/interface"},
-    "remote-name": "journal_a"
-  },
-  "authentication": {
-    "credentials": {"*type/string*": "password"}
-  }
-}
-```
-
-  </TabItem>
-</Tabs>
-
-## JSON/Scheme Conversion
-
-The converter treats JSON and Scheme as structurally equivalent where possible.
-
-### Core Mapping
-
-This mapping is the key mental model for moving between web client payloads and Scheme-native request forms.
-Once this is clear, advanced payloads become much easier to reason about.
-
-| Scheme | JSON |
-| --- | --- |
-| symbol | string |
-| list | array |
-| association list `((k v) ...)` | object `{ "k": v, ... }` |
-| object-shaped assoc list | object |
-
-### Special Types
-
-Special type wrappers are only needed where plain JSON cannot preserve Lisp/runtime semantics.
-If a payload seems unexpectedly interpreted, check whether a special type marker is required.
-
-| JSON marker | Scheme value |
-| --- | --- |
-| `{"*type/string*": "text"}` | string |
-| `{"*type/quoted*": ...}` | `(quote ...)` |
-| `{"*type/byte-vector*": "deadbeef"}` | byte-vector |
-| `{"*type/vector*": [...]}` | vector |
-| `{"*type/pair*": [a, b]}` | dotted pair `(a . b)` |
-| `{"*type/rational*": "1/3"}` | rational |
-| `{"*type/complex*": "1+2i"}` | complex |
-
-### Practical Guidance
-
-Use `/interface/scheme-to-json` to generate exact JSON for complex expressions, and use `/interface/json-to-scheme` when debugging client payloads or validating round-trip conversions.
-For web clients, prefer object-shaped API queries (`function`, `arguments`, `authentication`) because they remain easier to read and diff than raw array forms, and reserve array-shaped JSON for raw root command calls.
-Prefer `*type/string*` for literal strings in JSON payloads whenever you need to avoid ambiguity in type conversion.
-
-A common workflow is: prototype in Scheme, convert to JSON, integrate in client code, then round-trip with `json-to-scheme` during debugging.
-Teams that include conversion checks in their release process generally catch payload-shape regressions earlier.

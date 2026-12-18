@@ -16,8 +16,30 @@
       ((self '~install-lineage!) namespace resource (lineage))
       #t))
 
+  (define-method (bridge-keys self)
+    ;; Include checkpoints that have been staged but not yet published.
+    (let ((live (sync-eval (self '(1 0 1))))
+          (namespace (expression->byte-vector 'bridges)))
+      (unless ((live 'keys-complete?) namespace)
+        (error 'availability-error "Live bridge inventory is incomplete"))
+      ((live 'keys) namespace)))
+
+  (define-method (describe self namespace resource)
+    (if resource
+        ((self '~describe-resource) namespace resource)
+        (cons (list 'next-step (((sync-eval (self '(1 1 0))) 'size)))
+              ((self '~describe-namespaces) (sync-eval (self '(1 0 1)))))))
+
+  (define-method (~describe-resource self namespace resource)
+    ((self '~require-manageable) namespace resource)
+    (let* ((lineage (sync-eval ((self '~binding) (sync-eval (self '(1 0 1))) namespace resource)))
+           (index ((lineage 'index) -1)))
+      (list (list 'state index)
+            (list 'state-head index)
+            (list 'digest ((lineage 'digest) index))
+            (list 'methods ((self '~description-methods) lineage index)))))
+
   (define-method (call! self namespace resource method (arguments '()))
-    ;; Bare discovery is handled by Control against a published view.
     (if (not (symbol? method)) (error 'resource-error "Expected a resource method"))
     (let* ((node ((self '~binding) (sync-eval (self '(1 0 1))) namespace resource))
            (lineage (sync-eval node))
@@ -154,12 +176,18 @@
         (let ((read
            (lambda (anchor)
              (cond
+              ((and (not resource) (eq? metadata 'discovery))
+               (let* ((main (sync-eval anchor))
+                      (selected ((main 'index) step)))
+                 (append (list (list 'step selected) (list 'digest ((main 'digest) selected)))
+                         ((self '~describe-namespaces) ((self '~stage-at) anchor selected)))))
               ((and metadata (not resource))
                (let* ((main (sync-eval anchor))
                       (selected ((main 'index) step)))
-                 (list (list 'step selected)
-                       (list 'latest-published-index (- ((main 'size)) 1))
-                       (list 'digest ((main 'digest) selected)))))
+                 (let ((position (list (list 'step selected)
+                                       (list 'latest-published-index (- ((main 'size)) 1)))))
+                   (if (eq? metadata 'route-position) position
+                       (append position (list (list 'digest ((main 'digest) selected))))))))
               ((and implicit-head? (not proof?) ((self '~crypto-coordinate?) namespace resource) (eq? method 'verify))
                (when (or state replay-to)
                  (error 'resource-error "Head verification does not select a resource state"))
@@ -180,15 +208,19 @@
                         (index ((lineage 'index) state)))
                    (cond
                     (metadata
-                     (let ((coordinates (list (list 'step selected) (list 'state index)
-                                              (list 'state-head (- ((lineage 'size)) 1))
-                                              (list 'digest ((lineage 'digest) index)))))
-                       (if (eq? metadata 'discovery)
-                           (let ((node (sync-car ((self '~entry) lineage index))))
-                             (if (sync-stub? node) (error 'availability-error "Missing recalled record"))
-                             (append coordinates
-                                     (list (list 'methods (sync-let ((node node)) ((sync-eval node) '*methods*))))))
-                           coordinates)))
+                     (case metadata
+                       ((step) selected)
+                       ((state) index)
+                       ((state-head) (- ((lineage 'size)) 1))
+                       ((digest) ((lineage 'digest) index))
+                       ((methods) ((self '~description-methods) lineage index))
+                       (else
+                        (let ((coordinates (list (list 'step selected) (list 'state index)
+                                                 (list 'state-head (- ((lineage 'size)) 1))
+                                                 (list 'digest ((lineage 'digest) index)))))
+                          (if (eq? metadata 'discovery)
+                              (append coordinates (list (list 'methods ((self '~description-methods) lineage index))))
+                              coordinates)))))
                     (replay-to ((self '~replay) lineage index replay-to authorize-edge))
                     (else
                      (let ((node (sync-car ((self '~entry) lineage index))))
@@ -230,6 +262,30 @@
       ((stage 'set!) namespace resource (sync-cut lineage))
       ((live 'set!) namespace resource lineage)
       (set! (self '(1 0)) (sync-cons (stage) (live)))))
+
+  (define-method (~describe-namespaces self bindings)
+    (unless ((bindings 'keys-complete?))
+      (error 'availability-error "Journal namespace inventory is incomplete"))
+    (map (lambda (key)
+           (let ((namespace (byte-vector->expression key)))
+             (list namespace
+                   (if (memq namespace '(content bridges))
+                       (begin
+                         (unless ((bindings 'keys-complete?) key)
+                           (error 'availability-error "Journal namespace is incomplete: ~S" namespace))
+                         (let names ((keys ((bindings 'keys) key)))
+                           (if (null? keys) '()
+                               (let ((name (byte-vector->expression (car keys))))
+                                 (if (or (eq? namespace 'content) (string? name))
+                                     (cons name (names (cdr keys)))
+                                     (names (cdr keys)))))))
+                       '()))))
+         ((bindings 'keys))))
+
+  (define-method (~description-methods self lineage index)
+    (let ((node (sync-car ((self '~entry) lineage index))))
+      (if (sync-stub? node) (error 'availability-error "Missing resource record"))
+      (sync-let ((node node)) ((sync-eval node) '*methods*))))
 
   (define-method (~entry self lineage index)
     (let ((entry ((lineage 'get) index)))

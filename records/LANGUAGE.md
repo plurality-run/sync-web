@@ -13,13 +13,15 @@
   - `(sync-null)` represents empty structure.
   - `sync-cut` creates a digest-preserving stub for unavailable structure.
   - `sync-digest` computes the digest used for equality, proofs, and merges.
-  - `expression->byte-vector` and `byte-vector->expression` encode and decode ordinary Scheme data.
+  - `expression->byte-vector` and `byte-vector->expression` encode and decode one readable Scheme datum without evaluating it.
+  - `#sync(...)` is a self-evaluating native value wrapping a proper list. `sync-datum`, `sync-datum?`, and `sync-datum->list` construct, test, and expose its list. Empty lists, non-symbol heads, keywords, and nested native values are allowed. Equality compares wrapped lists only between native values. The wrapper does not evaluate its contents or interpret tags or links.
+  - Sync nodes print as opaque `#<sync-node #u(...)>` values containing 32 decimal bytes, not as readable handle constructors.
 - Durable semantic state must live in sync-node object state, not only in process-local Scheme bindings.
 - Existing tagged encodings must be preserved when a class distinguishes raw bytes from expressions.
 - Stubs represent unknown data, not empty data.
 - Record code is normally installed beneath a root object.
 - The root object stores class definitions, object instances, and runtime configuration by path.
-- `control.scm` installs fresh Records, wiring the root, standard, map, linear chain, Ledger, Operation, Federation, routes, and authorization. The legacy Interface and Tree are archived; packaged launchers are a separate integration concern.
+- `control.scm` installs fresh Records, wiring the root, standard, map, linear chain, Ledger, Operation, Federation, aliases, and authorization. The legacy Interface and Tree are archived; packaged launchers are a separate integration concern.
 - Root paths are invocation context for object code, not the object model itself.
 - Object classes should not assume a particular root path unless that path is part of their documented contract.
 
@@ -145,18 +147,21 @@
 
 - Linear and Log Chain encode the entry count with `expression->byte-vector` and decode it with `byte-vector->expression`. A `previous` record encodes the count of its prefix (`index + 1`) in the same format.
 
-### Standalone Routes
+### Standalone Aliases
 
-- `route principal` returns the bare ordered endpoint list. Supplying `steps` returns a local-first indexed route, filling omitted trailing coordinates with `-1`. `principal route` returns a symbol for a bare route, or `(principal steps)` for an indexed route, trimming only trailing `-1` coordinates. Unbound lookups return `#f`.
+- `route principal` returns the bare ordered endpoint list. Supplying `steps` returns a local-first indexed route, filling omitted trailing coordinates with `-1`. `principal route` returns a symbol for a bare route, or `(principal steps)` for an indexed route, trimming only trailing `-1` coordinates. Unbound lookups return `#f`; unavailable proof material raises an availability error. A proof of one forward or reverse lookup, including a proven absence, does not reveal neighboring bindings.
 - `principals`, `routes`, and `principal-routes` return unordered inventories with no positional correspondence. The last returns exact `(principal route)` pairs.
 - `add!` requires both sides to be unbound. `remove!` succeeds for an exact pair or when both sides are unbound. `reroute!` requires an existing principal; repeating the same route succeeds without a change. Conflicts raise an error without changing either lookup. Endpoint strings are stored and compared as supplied, and query components are rejected.
 
+New outbound `evaluate!` calls resolve symbolic routes against live `context/aliases` before dispatch. Staged repoints take effect immediately; staged deletions fail without falling back to the published binding. Historical route lookups still use their selected published viewpoint.
+
 ### Standalone Authorization
 
-- `authorizations` returns unordered `(principal rules)` groups with nonempty rulesets, including unrouted symbol principals. With a principal it returns that principal's rules or `()`.
-- `authorize! principal rule` adds idempotently. `deauthorize! principal rule` removes the exact rule and succeeds unchanged when absent.
-- `authorized? principal operation` requires one complete current matching rule. Both forms identify `call!` or `recall`, `:resource`, and `:method`. `:arguments` contains supplied `(name value)` pairs. Omission means `()`; a rule's `...` allows any valid arguments, and trailing `...` allows additional arguments after all named requirements match literally.
-- Recall rules additionally specify `:route`, `:steps`, and `:state`. The resolved operation supplies the exact historical `:route`, absolute `:steps` and `:state`, and trusted `:heads` (local-first, one per step) and `:state-head` from its selected historical view. A bound is an integer or inclusive pair; `-1` means the corresponding head. Missing context denies. The record does not resolve routes, authenticate callers, or fetch history.
+- `authorizations` returns unordered `(subject rules)` groups with nonempty rulesets. A subject is a nonempty ordered list of exact incoming endpoint strings or the explicit `(*public*)` group. Public rules match authenticated incoming principals; they do not admit anonymous requests.
+- In owner Interface grant and revocation calls, a symbolic `principal` argument is resolved through the live `context/aliases` binding before the call reaches the Authorization record. Repointing or removing that alias does not change existing grants. Federated admission and re-entry use the authenticated incoming route.
+- `authorize! principal rule` validates before adding a rule idempotently. `deauthorize! principal rule` removes the exact rule and succeeds unchanged when absent.
+- `authorized? principal operation` requires one complete current matching rule. Both forms identify `call!` or `recall`. Omit `:method` to describe the selected resource, and omit both `:resource` and `:method` to describe the Journal. Neither description grants method invocation. `:arguments` contains supplied `(name value)` pairs. Omission means `()`; a rule's `...` allows any valid arguments, and trailing `...` allows additional arguments after all named requirements match literally.
+- Recall rules additionally specify `:route` and `:steps`, plus `:state` when a resource is selected. The resolved operation supplies the exact historical `:route`, absolute `:steps` and `:state`, and trusted `:heads` (local-first, one per step) and `:state-head` from its selected historical view. A bound is an integer or inclusive pair; `-1` means the corresponding head. Missing context denies. The record does not resolve routes, authenticate callers, or fetch history.
 
 ## Development
 

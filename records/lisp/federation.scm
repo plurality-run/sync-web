@@ -2,6 +2,22 @@
   (define-method (*init* self)
     (set! (self '(1)) (expression->byte-vector '())))
 
+  (define-method (policies self)
+    (let ((settings (byte-vector->expression (self '(1)))))
+      (if (and (pair? settings) (eq? (caar settings) 'accept-unmatched?)) (cdr settings) settings)))
+
+  (define-method (accept-unmatched! self . update)
+    (let* ((settings (byte-vector->expression (self '(1))))
+           (default (assq 'accept-unmatched? settings)))
+      (cond ((null? update) (and default (cadr default)))
+            ((or (pair? (cdr update)) (not (boolean? (car update))))
+             (error 'argument-error "Expected a boolean inbound default"))
+            (else
+             (let ((rest ((self 'policies))))
+               (set! (self '(1)) (expression->byte-vector
+                                  (if (car update) (cons '(accept-unmatched? #t) rest) rest))))
+             #t))))
+
   (define-method (configure! self endpoint . update)
     ;; Keep policy by exact endpoint; an omitted update reads, #f removes the override.
     (unless (and (string? endpoint)
@@ -19,7 +35,10 @@
                                  ((equal? (caar entries) endpoint) (cdr entries))
                                  (else (cons (car entries) (without (cdr entries))))))))
                (set! (self '(1)) (expression->byte-vector
-                                   (if (car update) (cons (list endpoint (car update)) rest) rest))))
+                                   (cond ((not (car update)) rest)
+                                         ((and (pair? rest) (eq? (caar rest) 'accept-unmatched?))
+                                          (cons (car rest) (cons (list endpoint (car update)) (cdr rest))))
+                                         (else (cons (list endpoint (car update)) rest))))))
              #t))))
 
   (define-method (~bridge-established? self ledger endpoint)
@@ -53,7 +72,9 @@
 
   (define-method (stage-head! self ledger endpoint direction offer)
     (case direction
-              ((#f) (apply (self 'receive-head) ledger endpoint offer))
+              ((inbound-refresh outbound-refresh)
+               ((self '~require-first-contact) endpoint (if (eq? direction 'inbound-refresh) 'inbound 'outbound))
+               (apply (self 'receive-head) ledger endpoint offer))
               ((inbound outbound)
                (unless (null? (cadr offer))
                  (error 'control-query-error "First contact does not accept handoff evidence"))
@@ -69,7 +90,8 @@
 
   (define-method (~verify-invocation self ledger sender-witness terminal-witness kind body signature)
     (apply (self '~verify-request) ledger (append sender-witness (list kind body signature)))
-    (list (apply (self '~terminal-route-principal) ledger terminal-witness) body))
+    (apply (self '~verify-terminal-step) ledger terminal-witness)
+    (list (caddr terminal-witness) body))
 
   (define-method (exchange-head self ledger endpoint exchange)
     ;; Acquisition is read-only. The owner re-entry must call receive-head again.
@@ -142,15 +164,11 @@
                  (pair? (car body)) (proper-list? (car body)) (equal? local (cadr body))
                  (integer? (caddr body)) (>= (caddr body) 0) (byte-vector? signature))
       (error 'authentication-error "Invalid federated request selector"))
-    (let* ((route (car body))
-           (step (caddr body))
-           (context (expression->byte-vector 'context))
-           (routes (expression->byte-vector 'routes))
-           (terminal ((ledger 'recall) #f step context routes -1 'principal (list route) :proof? 'prefix))
-           (principal (cadr terminal)))
-      (unless (and (symbol? principal) (eq? principal ((ledger 'call!) context routes 'principal (list route))))
-        (error 'authorization-error "Federated route no longer identifies the original principal"))
-      (let* ((working (let index ((rest route))
+    (let ((route (car body)) (step (caddr body)))
+      (unless ((self 'granted-route?) ledger route)
+        (error 'authorization-error "No current grants for this incoming route"))
+      (let* ((terminal ((ledger 'recall) #f step #f #f #f :metadata 'coordinates :proof? 'prefix))
+             (working (let index ((rest route))
                         (cons -1 (if (null? rest) '()
                                      (begin
                                        (unless (string? (car rest)) (error 'route-error "Expected an endpoint URL"))
@@ -170,9 +188,8 @@
            (route (let reverse-hops ((tail (cddr resolved)))
                     (if (null? (cdr tail)) (list local)
                         (cons (cadr tail) (reverse-hops (cddr tail)))))))
-      (unless (symbol? ((self '~terminal-route-principal) ledger (cadr terminal) step route
-                         (fetch-terminal destination step route)))
-        (error 'authorization-error "No published reverse route at the witnessed terminal"))
+      ((self '~verify-terminal-step) ledger (cadr terminal) step route
+       (fetch-terminal destination step route))
       (list read-view route destination step)))
 
   (define-method (request-evaluation self ledger working-route query step (sign #f) (send #f) (fetch #f))
@@ -205,7 +222,8 @@
            (save? (car read))
            (historical (cadr routes))
            (namespace (expression->byte-vector (cadr read)))
-           (resource (expression->byte-vector (caddr read)))
+           (resource (and (caddr read) (expression->byte-vector (caddr read))))
+           (description? (not (list-ref read 4)))
            (state (cadddr read))
            (cache (if evidence (list-ref evidence 3) '()))
            (fetch (lambda (supplier digest head step endpoint)
@@ -221,7 +239,8 @@
                     (lambda ()
                       (let* ((view (cadr ((self 'traverse-route) ledger #f #f historical)))
                              (position (car (reverse (car view)))))
-                        ((ledger 'recall) (cadr view) position namespace resource state)
+                        ((ledger 'recall) (cadr view) position namespace resource state
+                         :metadata (and description? 'discovery))
                         (list (cadr view) position state #f '() '() #f)))
                     (lambda args #f)))))
         (cond
@@ -240,7 +259,7 @@
             (let* ((body (list (cadr working) destination (cadddr working)
                                (list (cadr position) (sync-digest anchor)) (cons step (cdr read))))
                    (proof ((cadddr transport) destination body ((cadr binding) ((self '~request-bytes) 'recall body))))
-                   (resolved (if owner?
+                   (resolved (if (or owner? (not resource))
                                  (list ((self '~join-route-proof) anchor proof) state #f)
                                  ((self '~resolve-recall-proof) ledger anchor proof step namespace resource state)))
                    (slice (and save?
@@ -267,7 +286,9 @@
     (dispatch body))
 
   (define-method (~route-position self ledger anchor supplier remaining selected)
-    (let* ((coordinates ((ledger 'recall) anchor (car remaining) #f #f #f :metadata 'coordinates))
+    ;; Resolve the index from the witnessed size; the edge or terminal proof
+    ;; supplies the selected history material, which may not be present yet.
+    (let* ((coordinates ((ledger 'recall) anchor (car remaining) #f #f #f :metadata 'route-position))
            (step (cadr (assq 'step coordinates)))
            (head (cadr (assq 'latest-published-index coordinates))))
       (list step head anchor supplier (cdr remaining) selected)))
@@ -380,11 +401,20 @@
           ((ledger 'recall) (car resolved) step namespace resource (cadr resolved) method arguments))
         ((ledger 'recall) ((self '~join-route-proof) anchor proof) step namespace resource state method arguments)))
 
-  (define-method (~terminal-route-principal self ledger anchor step reverse-route proof)
-    ;; This is a historical route lookup, not a current authorization decision.
-    ((ledger 'recall) ((self '~join-route-proof) anchor proof) step
-     (expression->byte-vector 'context) (expression->byte-vector 'routes)
-     -1 'principal (list reverse-route)))
+  (define-method (granted-route? self ledger route)
+    (catch 'resource-error
+      (lambda ()
+        (pair? ((ledger 'call!) (expression->byte-vector 'context) (expression->byte-vector 'authorization)
+                'authorizations (list route))))
+      (lambda args #f)))
+
+  (define-method (~verify-terminal-step self ledger anchor step reverse-route proof)
+    ;; Verify the selected terminal independently of naming and current grants.
+    (let ((coordinates ((ledger 'recall) ((self '~join-route-proof) anchor proof)
+                        step #f #f #f :metadata 'coordinates)))
+      (unless (equal? (assq 'step coordinates) (list 'step step))
+        (error 'integrity-error "Terminal step does not match the witnessed selector"))
+      #t))
 
   (define-method (~retain-observation! self ledger endpoint observation handoffs observed-key (observed-rotation #f))
     ;; Only a trusted exchange caller may supply a key observed at the endpoint.
@@ -462,12 +492,13 @@
     (list (decode-entry (car wire)) (map decode-entry (cadr wire))))
 
   (define-method (~require-first-contact self approved-endpoint direction (applicable-policy #f))
-    (let ((policy (or ((self 'configure!) approved-endpoint) applicable-policy)))
+    (let ((policy (or ((self 'configure!) approved-endpoint) applicable-policy
+                      (and (eq? direction 'inbound) ((self 'accept-unmatched!)) 'accept))))
       (unless (case direction
                 ((outbound) (eq? policy 'connect))
                 ((inbound) (eq? policy 'accept))
                 (else #f))
-        (error 'authorization-error "First contact is not allowed in this direction"))))
+        (error 'authorization-error "Bridge exchange is not allowed in this direction"))))
 
   (define-method (~observe-first-head self ledger approved-endpoint read-head (applicable-policy #f))
     ;; The approved URL is local input; the incoming exchange does not supply it or the key.

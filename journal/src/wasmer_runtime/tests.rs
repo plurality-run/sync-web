@@ -526,4 +526,7 @@ fn scheme_capability_strings_use_the_structural_reader() {
     assert!(parse_scheme_string(r#"prefix "https://example.test/a""#).is_err());
     assert!(parse_scheme_string(r#"("https://example.test/a")"#).is_err());
     assert!(parse_scheme_string("\"unterminated").is_err());
+    assert!(parse_scheme_string(r#""url" #;(ignored)"#).is_err());
+    assert!(parse_scheme_string(r#"(begin "url")"#).is_err());
+    assert_eq!(parse_scheme_string(r#"  "a\"b\\c"  "#).unwrap(), "a\"b\\c");
 }

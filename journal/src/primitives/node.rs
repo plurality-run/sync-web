@@ -38,7 +38,7 @@ pub(crate) fn type_s7_sync_node() -> Type {
             string_to_s7(
                 sc,
                 format!(
-                    "(sync-node #u({}))",
+                    "#<sync-node #u({})>",
                     sync_heap_read(s7::s7_c_object_value(s7::s7_car(args)))
                         .iter()
                         .map(|&byte| byte.to_string())

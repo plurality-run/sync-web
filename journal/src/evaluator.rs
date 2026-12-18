@@ -8,7 +8,6 @@ use libc::free;
 use log::info;
 use rand::RngCore;
 use rand::rngs::OsRng;
-use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fmt::Write;
@@ -18,8 +17,9 @@ use std::os::raw::c_char;
 use crate::Word;
 use crate::primitives::{sync_heap_read, sync_is_node};
 
-mod codec;
-pub use codec::{json2lisp, lisp2json, obj2str};
+pub(crate) mod datum;
+pub(crate) mod scheme_io;
+pub use scheme_io::obj2str;
 
 type PrimitiveFunction = unsafe extern "C" fn(*mut s7_scheme, s7_pointer) -> s7_pointer;
 
@@ -115,16 +115,6 @@ impl Evaluator {
             let sc: *mut s7_scheme = s7_init();
             suppress_error_output(sc);
 
-            // remove insecure primitives
-            for primitive in REMOVE {
-                s7_define(
-                    sc,
-                    s7_rootlet(sc),
-                    s7_make_symbol(sc, primitive.as_ptr()),
-                    s7_make_symbol(sc, c"*removed*".as_ptr()),
-                );
-            }
-
             // add new types
             for (&tag_, type_) in types.iter() {
                 let tag = s7_make_c_type(sc, type_.name.as_ptr());
@@ -133,6 +123,18 @@ impl Evaluator {
                 s7_c_type_set_gc_mark(sc, tag, Some(type_.mark));
                 s7_c_type_set_is_equal(sc, tag, Some(type_.is_equal));
                 s7_c_type_set_to_string(sc, tag, Some(type_.to_string));
+            }
+
+            datum::install(sc, types.contains_key(&crate::SYNC_NODE_TAG));
+
+            // The native reader has captured its private reader procedures.
+            for primitive in REMOVE {
+                s7_define(
+                    sc,
+                    s7_rootlet(sc),
+                    s7_make_symbol(sc, primitive.as_ptr()),
+                    s7_make_symbol(sc, c"*removed*".as_ptr()),
+                );
             }
 
             // add new primitives
@@ -220,7 +222,9 @@ fn primitive_expression_to_byte_vector() -> Primitive {
 
         // let s7_c_str = s7_string(s7_object_to_string(sc, arg, false));
         // let c_string = CStr::from_ptr(s7_c_str);
-        let bytes = obj2str(sc, arg).into_bytes();
+        let bytes = CStr::from_ptr(s7_string(s7_object_to_string(sc, arg, true)))
+            .to_bytes()
+            .to_vec();
 
         let bv = s7_make_byte_vector(sc, bytes.len() as i64, 1 as i64, std::ptr::null_mut());
         for (i, b) in bytes.iter().enumerate() {
@@ -253,14 +257,12 @@ fn primitive_byte_vector_to_expression() -> Primitive {
             );
         }
 
-        let mut bytes = vec![39]; // quote so that it evaluates correctly
-        for i in 0..s7_vector_length(arg) {
-            bytes.push(s7_byte_vector_ref(arg, i))
-        }
-        bytes.push(0);
-
-        match CString::from_vec_with_nul(bytes) {
-            Ok(c_string) => s7_eval_c_string_with_environment(sc, c_string.as_ptr(), s7_curlet(sc)),
+        let bytes: Vec<_> = (0..s7_vector_length(arg))
+            .map(|i| s7_byte_vector_ref(arg, i))
+            .collect();
+        let result = scheme_io::read_one(sc, &bytes);
+        match result {
+            Ok(value) => value,
             Err(_) => s7_error(
                 sc,
                 s7_make_symbol(sc, c"encoding-error".as_ptr()),
@@ -575,6 +577,33 @@ mod stateful_evaluation_tests {
             }
             _ => panic!("expected structured success"),
         }
+    }
+
+    #[test]
+    fn sync_node_prints_all_digest_bytes_opaquely() {
+        let evaluator = journal_evaluator();
+        let zeros = ["0"; 32].join(" ");
+        assert_eq!(evaluator.evaluate("(sync-null)"), format!("#<sync-node #u({zeros})>"));
+    }
+
+    #[test]
+    fn durable_expression_reads_native_datums_without_evaluation() {
+        let evaluator = journal_evaluator();
+        let result = evaluator.evaluate(r#"(let ((x #sync(7 :mode (a . b) #sync() #u(9) "hello")))
+          (list (sync-datum? x)
+                (equal? x (byte-vector->expression (expression->byte-vector x)))
+                (equal? x (sync-datum->list x))
+                (equal? (byte-vector->expression (expression->byte-vector '(+ 1 2))) '(+ 1 2))))"#);
+        assert_eq!(result, "(#t #t #f #t)");
+    }
+
+    #[test]
+    fn quote_headed_sync_datum_prints_as_readable_scheme() {
+        let evaluator = journal_evaluator();
+        let literal = r#"#sync(quote "say \"hi\" \\ then\nstop")"#;
+        let printed = evaluator.evaluate(literal);
+        assert!(printed.starts_with("#sync(quote "), "{printed}");
+        assert_eq!(evaluator.evaluate(&format!("(equal? {literal} {printed})")), "#t");
     }
 
     #[test]

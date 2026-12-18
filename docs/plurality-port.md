@@ -14,15 +14,16 @@ available through `tests/api/local-compose.sh`.
 
 ## Version and artifact map
 
+The consumer inventory below reflects the current v0.2 tree. The Python Journal CLI is no longer shipped here, and the former messaging demo is archived; neither is an active build or release consumer. This does not change the v0.1 branch or its tooling.
+
 | Surface | Producer | Version/destination | Consumers |
 | --- | --- | --- | --- |
-| Journal image | `.github/workflows/journal.yml` | `ghcr.io/plurality-run/sync-web/journal-sdk:0.1.0` (preferred musl), plus `0.1.0-musl` | General/Ledger Compose, local smoke, messaging demo, network tests |
-| Six service images | `services-*.yml` | `ghcr.io/plurality-run/sync-web/{gateway,explorer,workbench,router,identity-provider,file-system}:0.1.0` | General Compose, local smoke, messaging demo, network tests |
+| Journal image | `.github/workflows/journal.yml` | `ghcr.io/plurality-run/sync-web/journal-sdk:0.1.0` (preferred musl), plus `0.1.0-musl` | General/Ledger Compose, local smoke, network tests |
+| Six service images | `services-*.yml` | `ghcr.io/plurality-run/sync-web/{gateway,explorer,workbench,router,identity-provider,file-system}:0.1.0` | General Compose, local smoke, network tests |
 | Social-agent image | `tests-social-agent.yml` | `ghcr.io/plurality-run/sync-web/social-agent:0.1.0` | Generated network Compose |
-| Journal/Ledger binaries and AOT | `ledger.yml` | `plurality-run/sync-web` release `ledger-v0.1.0`, Linux x86_64 glibc/musl, `SHA256SUMS` | Manual downloads, messaging demo's `fetch-ledger.py` |
+| Journal/Ledger binaries and AOT | `ledger.yml` | `plurality-run/sync-web` release `ledger-v0.1.0`, Linux x86_64 glibc/musl, `SHA256SUMS` | Manual downloads |
 | Agent Recorder | `agent-recorder.yml` | Independent `agent-recorder-v0.1.3` version stream; checksummed Linux/macOS/Windows artifacts | Optional standalone recorder; no platform-version reassignment |
-| Journal CLI | `journal-cli.yml` | Independent Python package `0.1.0`; source install, not a new package-index publisher | Existing CLI users and messaging demo |
-| Messenger | `tools-messenger.yml` | Independent Node package `0.1.0`; source install, not a new package-index publisher | Optional browser messaging tool and demo |
+| Messenger | `tools-messenger.yml` | Independent Node package `0.1.0`; source install, not a new package-index publisher | Optional browser messaging tool |
 | Documentation/PDF | `docs.yml` | `https://plurality-run.github.io/sync-web/`, platform package version `0.1.0` | Current repository/docs links |
 | File-system Go module | Service workflow and Go tests | `github.com/plurality-run/sync-web/services/file-system` | File-system command and internal imports |
 | Explorer/Gateway/UI/Workbench/docs manifests | `scripts/sync-platform-package-versions.js` | Root `VERSION` = `0.1.0`, synchronized package/lock roots | Platform builds |
@@ -38,7 +39,7 @@ fixtures and their expected Records generation remain unchanged.
 ## Producers before consumers
 
 1. Validate this candidate with the existing native/Records/service/tool tests,
-   deployment and demo checks, package synchronization and documentation build.
+   deployment checks, package synchronization and documentation build.
 2. Feature-branch pushes run existing CI and can publish **SHA-tagged validation
    images** for Journal and the six services. The social-agent workflow also
    tests/builds a SHA-tagged branch image. These are pre-merge package writes,

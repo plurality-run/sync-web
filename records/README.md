@@ -5,7 +5,9 @@ Synchronic Web Journal SDK. Durable state is built from sync nodes; the Rust
 journal supplies persistence, evaluation, cryptography, serialization tracing,
 and HTTP transport primitives.
 
-Read [`LANGUAGE.md`](LANGUAGE.md) before changing active record code.
+Read [`LANGUAGE.md`](LANGUAGE.md) before changing active record code. For callers,
+[Route values and viewpoints](../docs/route-viewpoints.md) explains typed
+routes, live evaluation destinations, and historical recall selectors.
 
 ## Active modules
 
@@ -20,8 +22,8 @@ Read [`LANGUAGE.md`](LANGUAGE.md) before changing active record code.
 - `lisp/batch-collector.scm` — ordered results of composed Control calls.
 - `lisp/federation.scm` — directional first contact, committed bridge custody,
   witnessed routes, and signed evaluation and recall.
-- `lisp/routes.scm` and `lisp/authorization.scm` — route-to-principal bindings
-  and operation policy.
+- `lisp/aliases.scm` and `lisp/authorization.scm` — selective alias lookups and
+  operation grants keyed by exact incoming endpoint routes.
 - `lisp/operation.scm` — local Ledger query planning, historical reads, live
   execution, proof retention, and management. It takes a Ledger and uses no
   Journal transport.
@@ -68,7 +70,43 @@ leave the predecessor marker unchanged and do not start the server.
   prepares historical reads against a frozen view before invoking live methods.
 - The fresh Ledger stores resource lineages in maps, not Tree. Control uses
   `manage!` for local resource management and `evaluate!` for live calls and
-  historical recall.
+  historical recall. A methodless `call!` describes the staged resource's
+  latest revision (state, state-head, digest, and methods) without selecting a
+  published step. Methodless `recall` describes the selected published view.
+  An evaluation's `:step` bounds recalls, not staged descriptions. See
+  [Methodless descriptions](../docs/methodless-descriptions.md) for `:path`,
+  directory shapes, and exact routed grants.
+- `ledger-call-mutation` receives `(ledger operation result index)` after a
+  resource call advances its lineage. The index is captured before the hook can
+  change the candidate. The local `journal-evaluate-mutation` hook receives
+  `(journal operation result reports)` after a successful evaluation, with one
+  unflattened value per advance in execution order. The internal report is not
+  part of the caller result or a federated response. The federated executor
+  delivers the report locally without granting the hook owner dispatch.
+  Aborted evaluations do not hand off reports, and Journal hook dispatch
+  does not trigger recursive Journal hook delivery.
+- `evaluate! :read-only? #t` runs live calls on a disposable candidate. Nested
+  calls see earlier changes, but live changes and both evaluation mutation
+  hooks are suppressed. Explicit authorized recall retention may still commit
+  on success. Federated requests carry the mode inside the signed query; a peer
+  that does not understand it rejects the query rather than running it mutably.
+- Owner `configure!` reads bridge inventory at `(bridges)` and one exact
+  endpoint at `(bridge URL)`. An entry reports the explicit `policy` and whether
+  there is a local verified `checkpoint?`; neither implies reachability or grants.
+  Set `(bridge URL)` to `initiate` or `accept` to keep its checkpoint and change
+  its role. `block` removes the live and staged checkpoint and keeps an explicit
+  refusal; `clear` removes both the checkpoint and override, dropping the endpoint
+  from inventory. Neither rewrites published history or grants. `#f` is not an
+  endpoint setting. `(bridges accept-unmatched?)` controls the default inbound
+  admission for endpoints without an override; it defaults to `#f`.
+- With the native Ledger's default periodic step enabled, each tick publishes
+  locally and then attempts one exchange per explicit `initiate` endpoint. No
+  owner exchange call is needed. The `accept` peer stages the verified initiator
+  head before returning its own signed head. A permitted receiver without a
+  checkpoint independently reads the initiator's signed head, even when that
+  initiator still has a checkpoint. Both write re-entries recheck local policy. Reverse the explicit roles to transfer responsibility. The existing
+  owner exchange operation remains available when the cadence is disabled.
+  An exchange neither grants access nor commits atomically across Journals.
 
 ## Testing
 

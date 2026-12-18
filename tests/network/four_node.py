@@ -37,7 +37,7 @@ def routes(walk):
 
 def root(node, body):
     conn = node.connection
-    conn.request("POST", "/interface", body.encode(), {"Content-Type": "application/scheme"})
+    conn.request("POST", "/interface", body.encode(), {"Content-Type": "text/plain; charset=utf-8"})
     response = conn.getresponse()
     text = response.read().decode().strip()
     if response.status != 200 or text.startswith("(error "):
@@ -50,28 +50,24 @@ def setup(nodes, choices):
         node.create("values", "value-map.scm")
         for key in range(KEYS):
             expect(node.evaluate(call("write!", key, i * KEYS + key)), "#f")
-        policy = [f"((federation 'configure!) {json.dumps(URLS[j])} '{'connect' if i < j else 'accept'})"
-                  for j in ADJACENT[i]]
+        for j in ADJACENT[i]:
+            mode = "initiate" if i < j else "accept"
+            expect(node.request("configure!", f"(path (bridge {json.dumps(URLS[j])})) (value {mode})"), "#t")
         bindings = sorted({tuple(reversed(walk[:-1])) for group in choices for walk in group if walk[-1] == i})
-        grants = []
         for index, reverse in enumerate(bindings):
             name = f"origin-{index}"
-            grants.append(f"((ledger 'call!) ctx (word 'routes) 'add! '({name} {routes(reverse)}))")
-            grants.append(f"((ledger 'call!) ctx (word 'authorization) 'authorize! '({name} (call! :resource values :method write! :arguments ((tag expression) ...))))")
-            for key in range(KEYS):
-                grants.append(f"((ledger 'call!) ctx (word 'authorization) 'authorize! '({name} (call! :resource values :method read :arguments ((key key-{key})))))")
-        expect(root(node, f'''(*call* "fixture-root" (lambda (root)
-          (let* ((ledger (sync-eval ((root 'get) '(root object ledger))))
-                 (federation (sync-eval ((root 'get) '(root object federation))))
-                 (word expression->byte-vector) (ctx (word 'context)))
-            {' '.join(policy + grants)}
-            ((root 'set!) '(root object ledger) (ledger))
-            ((root 'set!) '(root object federation) (federation)) #t)))'''), "#t")
+            expect(node.evaluate(f"(call! :namespace context :resource aliases :method add! "
+                                 f":arguments ((principal {name}) (route {routes(reverse)})))"), "#t")
+            rules = ["(call! :resource values :method write! :arguments ((tag expression) ...))"]
+            rules += [f"(call! :resource values :method read :arguments ((key key-{key})))" for key in range(KEYS)]
+            for rule in rules:
+                expect(node.evaluate(f"(call! :namespace context :resource authorization :method authorize! "
+                                     f":arguments ((principal {name}) (rule (quote {rule}))))"), "#t")
         expect(root(node, '(*step* "fixture-root")'), "0")
     for step in range(1, 5):
         for i, node in enumerate(nodes):
             for j in ADJACENT[i]:
-                if step > 1 or i < j:
+                if i < j:
                     expect(node.request("configure!", f"(path (federation exchange {json.dumps(URLS[j])})) (value #t)"), "#t")
         for node in nodes:
             expect(root(node, '(*step* "fixture-root")'), str(step))

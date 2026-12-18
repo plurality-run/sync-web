@@ -1,5 +1,5 @@
 ;; Ledger operations. The caller supplies the current Ledger and local policy/hooks.
-(lambda (~named-fields ~method-arguments ~envelope-fields ~authorized? ~ledger-hook ~indexed-outbound-route ~outbound-working-route ~recorded-arguments ~require-working-principal)
+(lambda (~named-fields ~method-arguments ~envelope-fields ~authorized? ~ledger-hook ~indexed-outbound-route ~outbound-working-route ~recorded-arguments ~require-bound-route ~canonical-route-values)
   (define (~query-plan clause calls? remote?)
     ;; Wrap literal values and executable arguments separately; never reparse results as code.
     (let* ((operation (and (pair? clause) (car clause)))
@@ -28,7 +28,8 @@
                       (integer? state) (or (not (assq :replay-to fields)) (integer? replay)) (boolean? save?)
                       (not (and save? remote?))
                       (or (not replay) (and (not method) (not (assq :arguments fields))))
-                      (or method (null? arguments)) (or resource (not (or call? method replay save?)))))
+                      (or method (not (assq :arguments fields)))
+                      (or resource (and (not (or method replay (assq :state fields) (assq :namespace fields)))))))
             (error 'control-query-error "Invalid query arguments"))
         (list operation fields
               (let loop ((arguments arguments) (seen '()))
@@ -47,7 +48,8 @@
                               (loop (cdr arguments) (cons (car entry) seen)))))))))))
 
   (define (~walk-prepare ledger working-route view plan retain record-read complete)
-    (if (eq? (car plan) 'value) (complete plan)
+    (if (eq? (car plan) 'value)
+        (complete (list 'value (~canonical-route-values ledger (cadr plan))))
         (let ((fields (cadr plan)))
           (let arguments-next ((remaining (caddr plan)) (prepared '()))
             (if (pair? remaining)
@@ -55,7 +57,7 @@
                  (lambda (result)
                    (arguments-next (cdr remaining) (cons (list (caar remaining) result) prepared))))
                 (let ((arguments (reverse prepared)))
-          (if (and (eq? (car plan) 'call!) (assq :method fields))
+          (if (eq? (car plan) 'call!)
               (complete (list 'call! fields arguments))
               (let* ((get (lambda (name default) (let ((field (assq name fields))) (if field (cadr field) default))))
                      (route (get :route '()))
@@ -66,13 +68,11 @@
                      (state (get :state -1))
                      (save? (get :save? #f))
                      (method (get :method #f))
-                     (concrete (map (lambda (entry) (list (car entry) (cadadr entry))) arguments)))
-                (if (and working-route (not resource))
-                    (error 'authorization-error "Ledger-only discovery requires the local owner"))
+                             (concrete (map (lambda (entry) (list (car entry) (cadadr entry))) arguments)))
                 (if (not (null? route))
                     (begin
-                      (unless (and resource method (not (get :replay-to #f)))
-                        (error 'control-query-error "Expected a flat recall with a resource and method"))
+                      (when (get :replay-to #f)
+                        (error 'control-query-error "Routed recall does not replay recorded calls"))
                       (let* ((ceiling (view))
                              (route-steps (~indexed-outbound-route ledger route steps ceiling))
                              (selection (~recall-coordinates ledger ceiling (car route-steps) #f #f #f))
@@ -84,11 +84,14 @@
                                         (cons (and (>= (car rest) 0) (car rest))
                                               (if (null? (cdr rest)) '() (loop (cddr rest))))))
                                (spec (list (list (~outbound-working-route ledger route) indexed) ceiling
-                                           (list (and save? #t) ns resource state method concrete) (not working-route))))
+                                           (list (and save? #t) ns resource (and resource state)
+                                                 method concrete) (not working-route))))
                           (define (check steps heads selected head partial?)
                             (when working-route
-                              (let ((read (list 'recall :resource resource :method method :arguments concrete
-                                                :route targets :steps steps :heads heads :state selected :state-head head)))
+                              (let ((read (append '(recall)
+                                                  (if resource (list :resource resource :state selected :state-head head) '())
+                                                  (if method (list :method method :arguments concrete) '())
+                                                  (list :route targets :steps steps :heads heads))))
                                 (unless (~authorized? ledger working-route ns read partial?)
                                   (error 'authorization-error "Historical operation is not authorized"))
                                 (unless partial? (record-read (list ns read))))))
@@ -107,10 +110,11 @@
                                        (let ((read (cadr answer)))
                                          (check (list-ref read 4) (list-ref read 5) (caddr read) (cadddr read) #f)
                                          (let ((value ((ledger 'recall) (car read) (cadr read) namespace
-                                                       (expression->byte-vector resource) (caddr read)
-                                                       method (~method-arguments concrete))))
+                                                       (and resource (expression->byte-vector resource)) (caddr read)
+                                                       method (~method-arguments concrete)
+                                                       :metadata (and (not method) 'discovery))))
                                            (when save? (retain (list-ref read 6)))
-                                           (complete (list 'value value)))))
+                                           (complete (list 'value (~canonical-route-values ledger value indexed))))))
                                       (else (error 'control-query-error "Invalid recall answer"))))
                                   spec evidence))
                           (check known (cons ceiling (make-list (length targets) #f))
@@ -121,49 +125,66 @@
                                    (expression->byte-vector resource) state method
                                    (~method-arguments concrete) (get :replay-to #f)
                                    (lambda (step ceiling state head method args)
-                                     (let ((read (list 'recall :resource resource :method method :arguments
-                                                       (if (get :replay-to #f)
-                                                           (~recorded-arguments args)
-                                                           concrete)
-                                                       :route '() :steps (list step) :heads (list ceiling)
-                                                       :state state :state-head head)))
+                                     (let ((read (append (list 'recall :resource resource)
+                                                   (if method
+                                                       (list :method method :arguments
+                                                             (if (get :replay-to #f) (~recorded-arguments args) concrete))
+                                                       '())
+                                                   (list :route '() :steps (list step) :heads (list ceiling)
+                                                         :state state :state-head head))))
                                        (and (~authorized? ledger working-route (get :namespace 'content) read)
                                             (begin
                                               (when record-read (record-read (list (get :namespace 'content) read)))
                                               #t)))) save?)
-                                  (let ((selection (~recall-coordinates ledger (view) step #f #f #f)))
-                                    (list (assq 'step selection) (assq 'digest selection))))))
+                                  (let* ((ceiling (view))
+                                         (selection (~recall-coordinates ledger ceiling step #f #f #f))
+                                         (selected (cadr (assq 'step selection)))
+                                         (read (list 'recall :route '() :steps (list selected)
+                                                     :heads (list ceiling))))
+                                    (unless (~authorized? ledger working-route (get :namespace 'content) read)
+                                      (error 'authorization-error "Historical operation is not authorized"))
+                                    (when record-read (record-read (list (get :namespace 'content) read)))
+                                    ((ledger 'recall) #f selected #f #f #f :metadata 'discovery :proof? save?)))))
                   (if save? (retain (car result)))
                   (complete (list 'value (if save? (cadr result) result)))))))))))))
 
   (define* (~prepare-query ledger working-route view plan retain (record-read #f))
     (~walk-prepare ledger working-route view plan retain record-read (lambda (prepared) prepared)))
 
-  (define (~run-query ledger working-route plan mark-advance)
+  (define (~run-query ledger working-route plan record-advance)
     (if (eq? (car plan) 'value) (cadr plan)
         (let* ((fields (cadr plan))
                (get (lambda (name default) (let ((field (assq name fields))) (if field (cadr field) default))))
                (arguments (map (lambda (entry)
-                                 (list (car entry) (~run-query ledger working-route (cadr entry) mark-advance)))
+                                 (list (car entry) (~run-query ledger working-route (cadr entry) record-advance)))
                                (caddr plan)))
                (operation (cons 'call! (apply append
                                             (map (lambda (field) (if (eq? (car field) :arguments)
                                                                      (list :arguments arguments) field)) fields)))))
-          (if (not (~authorized? ledger working-route (get :namespace 'content)
-                    (list 'call! :resource (get :resource #f) :method (get :method #f) :arguments arguments)))
+          (let ((namespace (get :namespace 'content))
+                (resource (get :resource #f))
+                (method (get :method #f)))
+            (unless (~authorized? ledger working-route namespace
+                     (append '(call!) (if resource (list :resource resource) '())
+                             (if method (list :method method :arguments arguments) '())))
               (error 'authorization-error "Live operation is not authorized"))
-          (~invoke-live! ledger (expression->byte-vector (get :namespace 'content))
-           (expression->byte-vector (get :resource #f)) (get :method #f) (~method-arguments arguments)
-           operation (lambda (ledger operation result)
-                       (~ledger-hook 'ledger-call-mutation ledger (list operation result))
-                       (mark-advance))))))
+            (set! namespace (expression->byte-vector namespace))
+            (when resource (set! resource (expression->byte-vector resource)))
+            (if method
+                (~invoke-live! ledger namespace resource method (~method-arguments arguments)
+                 operation (and record-advance
+                                (lambda (ledger operation result)
+                                  (record-advance
+                                   (~ledger-hook 'ledger-call-mutation ledger
+                                    (list operation result (cadr (assq 'state ((ledger 'describe) namespace resource)))))))))
+                ((ledger 'describe) namespace resource))))))
 
   (define (prepare ledger caller query step)
     (let* ((route (and caller (car caller)))
            (plan (~query-plan query #t (and caller #t)))
            (reads '())
            (slices '()))
-      (when caller (~require-working-principal ledger route (cadr caller)))
+      (when caller (~require-bound-route ledger route (cadr caller)))
       (~walk-prepare ledger route (~frozen-view ledger step) plan
        (lambda (slice)
          (when caller (error 'authorization-error "Federated evaluation cannot retain evidence"))
@@ -171,18 +192,19 @@
        (and caller (lambda (read) (set! reads (cons read reads))))
        (lambda (prepared) (list 'prepared (list caller (reverse reads) prepared (reverse slices)))))))
 
-  (define (apply! candidate prepared)
+  (define* (apply! candidate prepared (read-only? #f))
     (let ((caller (car prepared)) (reads (cadr prepared)) (plan (caddr prepared)))
-      (if caller
-          (~apply-routed! candidate (car caller) (cadr caller) reads ~require-working-principal
-           (lambda (ledger) (~apply-routed-query ledger (car caller) plan)))
-          (begin
-            (for-each (candidate 'save-recall!) (cadddr prepared))
-            (~apply-routed-query candidate #f plan)))))
+      (unless caller (for-each (candidate 'save-recall!) (cadddr prepared)))
+      ;; Retain authorized proofs on the commit candidate, not temporary calls.
+      (let ((working (if read-only? (sync-eval (candidate)) candidate)))
+        (if caller
+            (~apply-routed! working (car caller) (cadr caller) reads ~require-bound-route
+             (lambda (ledger) (~apply-routed-query ledger (car caller) plan read-only?)))
+            (~apply-routed-query working #f plan read-only?)))))
 
-  (define (~apply-routed! ledger working-route original reads require-principal apply-prepared)
+  (define (~apply-routed! ledger working-route original reads require-route apply-prepared)
     ;; Validate against the same candidate that will execute the prepared query.
-    (require-principal ledger working-route original)
+    (require-route ledger working-route original)
     (for-each
      (lambda (read)
        (unless (~authorized? ledger working-route (car read) (cadr read))
@@ -190,10 +212,13 @@
      reads)
     (apply-prepared ledger))
 
-  (define (~apply-routed-query ledger working-route prepared)
-    (let* ((advanced? #f)
-           (result (~run-query ledger working-route prepared (lambda () (set! advanced? #t)))))
-      (list result advanced?)))
+  (define* (~apply-routed-query ledger working-route prepared (read-only? #f))
+    (let* ((reports '())
+           (result (~run-query ledger working-route prepared
+                    (and (not read-only?) (lambda (value) (set! reports (cons value reports)))))))
+      ;; Resolve returned aliases before the result leaves the executing Ledger.
+      (list (if working-route (~canonical-route-values ledger result) result)
+            (reverse reports))))
 
   (define (~evaluate-candidate ledger step prepare invoke)
     ;; Prepare against one published view, then retain and invoke on one disposable candidate.
@@ -217,9 +242,25 @@
   (define (~invoke-live! ledger namespace resource method arguments operation on-advance)
     ;; Ledger call! only changes its commitment when it appends a resource revision.
     ;; Compare before running hooks; proof retention is outside this method.
-    (let* ((before (sync-digest (ledger)))
+    (let* ((before (and on-advance (sync-digest (ledger))))
+           (arguments
+            (if (and (equal? namespace (expression->byte-vector 'context))
+                     (equal? resource (expression->byte-vector 'authorization))
+                     (memq method '(authorize! deauthorize!)))
+                (let resolve ((tail arguments))
+                  (cond ((null? tail) '())
+                        ((eq? (car tail) :principal)
+                      (cons :principal
+                            (cons (if (symbol? (cadr tail))
+                                      (or ((ledger 'call!) namespace (expression->byte-vector 'aliases)
+                                           'route (list (cadr tail)))
+                                          (error 'route-error "No live route for alias: ~S" (cadr tail)))
+                                      (cadr tail))
+                                  (cddr tail))))
+                        (else (cons (car tail) (cons (cadr tail) (resolve (cddr tail)))))))
+                arguments))
            (result ((ledger 'call!) namespace resource method arguments)))
-      (if (not (equal? before (sync-digest (ledger))))
+      (if (and on-advance (not (equal? before (sync-digest (ledger)))))
           (on-advance ledger operation result))
       result))
 
@@ -228,7 +269,7 @@
       (lambda () ((ledger 'recall) #f step namespace resource state :metadata 'coordinates :ceiling ceiling))
       (lambda args (error 'control-query-error "Recall step falls outside the frozen published view: ~S" step))))
 
-  (define (~prepare-local-recall ledger ceiling step namespace resource state method arguments
+  (define* (~prepare-local-recall ledger ceiling step namespace resource state method arguments
                                          replay-to authorize save?)
     (let* ((selection (~recall-coordinates ledger ceiling step namespace resource state))
            (selected (cadr (assq 'step selection)))
@@ -356,6 +397,8 @@
                            (or (eq? value (root (car names))) (loop (cdr names))))))) #t)
             ((let seen? ((ancestors ancestors))
                (and (pair? ancestors) (or (eq? value (car ancestors)) (seen? (cdr ancestors))))) #f)
+            ((sync-datum? value)
+             (inert? (sync-datum->list value) (cons value ancestors)))
             ((pair? value)
              (let ((ancestors (cons value ancestors)))
                (and (inert? (car value) ancestors) (inert? (cdr value) ancestors))))

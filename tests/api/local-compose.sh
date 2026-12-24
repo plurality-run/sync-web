@@ -75,13 +75,13 @@ cleanup_mode="down"
 VERSION="$(cat "$ROOT_DIR/VERSION")"
 SYNC_WEB_VERSION="$VERSION"
 
-JOURNAL_SDK_REMOTE_TAG="ghcr.io/sandialabs/sync-web/journal-sdk:$VERSION"
-GATEWAY_REMOTE_TAG="ghcr.io/sandialabs/sync-web/gateway:$VERSION"
-EXPLORER_REMOTE_TAG="ghcr.io/sandialabs/sync-web/explorer:$VERSION"
-WORKBENCH_REMOTE_TAG="ghcr.io/sandialabs/sync-web/workbench:$VERSION"
-ROUTER_REMOTE_TAG="ghcr.io/sandialabs/sync-web/router:$VERSION"
-IDENTITY_PROVIDER_REMOTE_TAG="ghcr.io/sandialabs/sync-web/identity-provider:$VERSION"
-FILE_SYSTEM_REMOTE_TAG="ghcr.io/sandialabs/sync-web/file-system:$VERSION"
+JOURNAL_SDK_REMOTE_TAG="ghcr.io/plurality-run/sync-web/journal-sdk:$VERSION"
+GATEWAY_REMOTE_TAG="ghcr.io/plurality-run/sync-web/gateway:$VERSION"
+EXPLORER_REMOTE_TAG="ghcr.io/plurality-run/sync-web/explorer:$VERSION"
+WORKBENCH_REMOTE_TAG="ghcr.io/plurality-run/sync-web/workbench:$VERSION"
+ROUTER_REMOTE_TAG="ghcr.io/plurality-run/sync-web/router:$VERSION"
+IDENTITY_PROVIDER_REMOTE_TAG="ghcr.io/plurality-run/sync-web/identity-provider:$VERSION"
+FILE_SYSTEM_REMOTE_TAG="ghcr.io/plurality-run/sync-web/file-system:$VERSION"
 
 JOURNAL_SDK_LOCAL_TAG="sync-web/local-journal-sdk:$VERSION"
 GATEWAY_LOCAL_TAG="sync-web/local-gateway:$VERSION"
@@ -416,7 +416,20 @@ image_manifest_arguments() {
 
 if [ "$LOCAL_COMPOSE_SKIP_BUILD" != "1" ]; then
     : "${SYNC_WEB_WASMER_KERNEL:?set SYNC_WEB_WASMER_KERNEL to the qualified AOT artifact}"
-    if [ "${LOCAL_COMPOSE_RELEASE_QA:-0}" = "1" ]; then
+    if [ -n "${LOCAL_COMPOSE_JOURNAL_IMAGE:-}" ]; then
+        # CI loads the image built from this checkout and the qualified kernel.
+        journal_image_label() {
+            $CONTAINER_RUNTIME image inspect --format "{{index .Config.Labels \"$1\"}}" "$LOCAL_COMPOSE_JOURNAL_IMAGE"
+        }
+        if [ "${LOCAL_COMPOSE_RELEASE_QA:-0}" != "1" ] ||
+            [ "$(journal_image_label org.opencontainers.image.revision)" != "$(git -C "$ROOT_DIR" rev-parse HEAD)" ] ||
+            [ "$(journal_image_label sync-web.source-tree)" != "$(git -C "$ROOT_DIR" rev-parse 'HEAD^{tree}')" ] ||
+            [ "$(journal_image_label sync-web.aot-sha256)" != "$(sha256sum "$SYNC_WEB_WASMER_KERNEL" | awk '{print $1}')" ]; then
+            echo "Prebuilt Journal image does not match the release QA source and AOT." >&2
+            exit 2
+        fi
+        $CONTAINER_RUNTIME tag "$LOCAL_COMPOSE_JOURNAL_IMAGE" "$JOURNAL_SDK_LOCAL_TAG"
+    elif [ "${LOCAL_COMPOSE_RELEASE_QA:-0}" = "1" ]; then
         CONTAINER_RUNTIME="$CONTAINER_RUNTIME" \
             "$ROOT_DIR/journal/scripts/build-journal-image" \
             --variant musl --kernel "$SYNC_WEB_WASMER_KERNEL" \
